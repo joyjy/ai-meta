@@ -174,7 +174,7 @@ mainline:
             context_path.parent.mkdir(parents=True)
             context_path.write_text(self.valid_context().replace(
                 "workstreams: {}", """workstreams:
-  forum: {state: active, summary: Old forum, doing: [old], blocked: [], next_step: old}
+  forum: {state: active, summary: Old forum, doing: [old], blocked: [], next_step: old, source_refs: ['mr:g/r!1']}
   other: {state: parked, summary: Preserve other, doing: [], blocked: [], next_step: keep}""").replace(
                 "workstreams=0()", "workstreams=2(active:forum, parked:other)"
             ).replace("# amt Context", """# amt Context
@@ -209,6 +209,8 @@ details: finish writer
                              parsed["workstreams"]["forum"]["summary"])
             self.assertEqual("Preserve other",
                              parsed["workstreams"]["other"]["summary"])
+            self.assertEqual(["mr:g/r!1"],
+                             parsed["workstreams"]["forum"]["source_refs"])
             self.assertEqual("active", parsed["mainline"]["state"])
             self.assertIn("keep mainline details", context)
             self.assertIn("preserve other details", context)
@@ -231,6 +233,22 @@ details: |
             payload.replace("fixed #102", "'fixed #102'"))
         self.assertEqual("fixed #102", route["summary"])
         self.assertIn("#kept", details)
+
+    def test_workstream_source_refs_are_explicit_strings(self) -> None:
+        payload = """schema: context.workstream.v1
+state: active
+summary: s
+doing: []
+blocked: []
+next_step: null
+details: d
+source_refs: []
+"""
+        route, _ = save_context.parse_workstream_payload(payload)
+        self.assertEqual([], route["source_refs"])
+        with self.assertRaisesRegex(ValueError, "source_refs must be a list"):
+            save_context.parse_workstream_payload(
+                payload.replace("source_refs: []", "source_refs: mr:g/r!1"))
 
     def test_invalid_workstream_payload_does_not_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

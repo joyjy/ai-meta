@@ -158,7 +158,9 @@ def build_intent(spec: dict[str, Any], arm: str, workspace: Path, request_id: st
         "graph": {"schemaVersion": "RunGraph@1",
                   "participants": {a["id"]: a["ref"] for a in spec["agents"]},
                   "limits": {"maxConcurrency": 6, "maxNodeAttempts": 1, "timeoutSeconds": spec["timeout_seconds"]},
-                  "nodes": nodes, "resultNode": "done"},
+                  "nodes": nodes, "resultNode": "done",
+                  # Each cell is one fresh turn; Codex keeps no session for it.
+                  "ephemeralSessions": True},
     }
 
 

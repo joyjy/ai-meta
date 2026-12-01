@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,12 @@ DEFAULT_ROOTS = [Path.home() / "Documents/projects", Path.home() / "Documents/re
 DEFAULT_OUTPUT = Path.home() / ".ai/amt/runtime/git-refresh.json"
 DEFAULT_GTD_COMMAND = Path.home() / ".ai/scripts/gtd"
 STATUS_ARGS = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
+# Dependency and IDE caches never hold user repositories; `build` can, so it is still scanned.
+PRUNED_DIRECTORY_NAMES = frozenset({"node_modules", ".idea", ".gradle", "__pycache__", ".venv"})
+# Linked worktrees are skipped, so no two refreshed repositories share a Git directory.
+FETCH_WORKERS = 8
+# One worker per GitLab project, so clones of one project reuse lookups in order.
+BRANCH_SCAN_WORKERS = 4
 
 
 @dataclass(frozen=True)
@@ -334,9 +341,12 @@ def cleanup_repository_branches(
     *,
     dry_run: bool,
     remote_dry_run: bool = False,
+    lookups: dict[tuple[str, str], object] | None = None,
 ) -> dict[str, object]:
+    """Inspect one repository; `lookups` shares GitLab answers between clones of one project."""
     if not dry_run:
         raise ValueError("branch inspection is read-only; use --apply-review for selected deletions")
+    lookups = {} if lookups is None else lookups
     report: dict[str, object] = {
         "path": str(repo),
         "host": remote.hostname,
@@ -378,11 +388,13 @@ def cleanup_repository_branches(
             skip(base, "checked_out_in_worktree")
             continue
 
-        report["broker_requests"] += 1
         try:
-            merge_requests = merge_requests_for_branch(
-                remote, branch, timeout_seconds
-            )
+            if ("mr-list", branch) not in lookups:
+                report["broker_requests"] += 1
+                lookups[("mr-list", branch)] = merge_requests_for_branch(
+                    remote, branch, timeout_seconds
+                )
+            merge_requests = lookups[("mr-list", branch)]
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             skip(base, "mr_lookup_failed")
             report["failures"].append(
@@ -452,9 +464,11 @@ def cleanup_repository_branches(
 
         if remote_sha:
             try:
-                details = branch_details(
-                    remote, remote.project_path, branch, timeout_seconds
-                )
+                if ("branch", branch) not in lookups:
+                    lookups[("branch", branch)] = branch_details(
+                        remote, remote.project_path, branch, timeout_seconds
+                    )
+                details = lookups[("branch", branch)]
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 skip(candidate, "remote_branch_lookup_failed")
                 report["failures"].append(
@@ -505,13 +519,13 @@ def cleanup_merged_branches(
         in {"status_failed", "fetch_failed", "timeout", "runtime_failed"}
     }
     seen_common_dirs: set[str] = set()
+    jobs: list[tuple[Path, GitLabRemote]] = []
     for repo in repositories:
         if str(repo) in failed_paths:
             continue
-        common = run_git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], timeout_seconds)
-        if common.returncode:
+        identity = git_common_dir(repo, timeout_seconds)
+        if not identity:
             continue
-        identity = common.stdout.strip()
         if identity in seen_common_dirs:
             continue
         seen_common_dirs.add(identity)
@@ -536,16 +550,20 @@ def cleanup_merged_branches(
                 }
             )
             continue
+        jobs.append((repo, remote))
+
+    def inspect(repo: Path, remote: GitLabRemote, lookups: dict) -> dict[str, object]:
         try:
-            repo_report = cleanup_repository_branches(
+            return cleanup_repository_branches(
                 repo,
                 remote,
                 timeout_seconds,
                 dry_run=dry_run,
                 remote_dry_run=remote_dry_run,
+                lookups=lookups,
             )
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-            repo_report = {
+            return {
                 "path": str(repo),
                 "host": remote.hostname,
                 "project": remote.project_path,
@@ -558,7 +576,21 @@ def cleanup_merged_branches(
                 "skipped": [],
                 "failures": [{"stage": "inspect_repository", "error": str(error)}],
             }
-        report["repositories"].append(repo_report)
+
+    def inspect_project(indexed_jobs: list[tuple[int, Path, GitLabRemote]]) -> list[tuple[int, dict]]:
+        lookups: dict[tuple[str, str], object] = {}
+        return [(index, inspect(repo, remote, lookups)) for index, repo, remote in indexed_jobs]
+
+    projects: dict[GitLabRemote, list[tuple[int, Path, GitLabRemote]]] = {}
+    for index, (repo, remote) in enumerate(jobs):
+        projects.setdefault(remote, []).append((index, repo, remote))
+    repo_reports: list[dict | None] = [None] * len(jobs)
+    with ThreadPoolExecutor(max_workers=BRANCH_SCAN_WORKERS) as pool:
+        for project_reports in pool.map(inspect_project, projects.values()):
+            for index, repo_report in project_reports:
+                repo_reports[index] = repo_report
+    # Review fingerprints hash entries in order, so keep the serial repository order.
+    report["repositories"].extend(repo_reports)
 
     repository_reports = report["repositories"]
     report["counts"] = {
@@ -716,6 +748,14 @@ def apply_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def points_to_linked_worktree(git_file: Path) -> bool:
+    try:
+        pointer = git_file.read_text(errors="replace")
+    except OSError:
+        return False
+    return pointer.startswith("gitdir:") and "/worktrees/" in pointer
+
+
 def discover_repositories(root: Path) -> tuple[list[Path], list[str]]:
     root = root.expanduser().resolve()
     if not root.is_dir():
@@ -739,11 +779,15 @@ def discover_repositories(root: Path) -> tuple[list[Path], list[str]]:
             errors.append(f"cannot scan {directory}: {error}")
             continue
 
-        if any(entry.name == ".git" and (entry.is_dir() or entry.is_file()) for entry in entries):
+        git_entry = next((entry for entry in entries if entry.name == ".git"), None)
+        if git_entry is not None and (git_entry.is_dir() or git_entry.is_file()):
             repositories.add(directory)
+            # Linked worktrees are skipped whole, including repositories nested in them.
+            if git_entry.is_file() and points_to_linked_worktree(git_entry):
+                continue
 
         for entry in entries:
-            if entry.name == ".git":
+            if entry.name == ".git" or entry.name in PRUNED_DIRECTORY_NAMES:
                 continue
             try:
                 if entry.is_dir():
@@ -752,6 +796,40 @@ def discover_repositories(root: Path) -> tuple[list[Path], list[str]]:
                 errors.append(f"cannot inspect {entry}: {error}")
 
     return sorted(repositories), errors
+
+
+def git_common_dir(repo: Path, timeout_seconds: int) -> str:
+    result = run_git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], timeout_seconds)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def linked_worktree_common_dir(repo: Path, timeout_seconds: int) -> str:
+    """Return the shared Git directory of a linked worktree, or "" for any other checkout."""
+    result = run_git(
+        repo, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], timeout_seconds
+    )
+    if result.returncode != 0:
+        return ""
+    git_dir, _, common_dir = result.stdout.strip().partition("\n")
+    return common_dir if common_dir and git_dir != common_dir else ""
+
+
+def refresh_one(repo: Path, timeout_seconds: int) -> dict[str, object]:
+    try:
+        return refresh_repository(repo, timeout_seconds)
+    except subprocess.TimeoutExpired as error:
+        return {
+            "path": str(repo),
+            "status": "timeout",
+            "error": f"command timed out after {error.timeout} seconds",
+        }
+    except OSError as error:
+        return {"path": str(repo), "status": "runtime_failed", "error": str(error)}
+
+
+def refresh_repositories(repositories: list[Path], timeout_seconds: int) -> list[dict[str, object]]:
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        return list(pool.map(lambda repo: refresh_one(repo, timeout_seconds), repositories))
 
 
 def refresh_repository(repo: Path, timeout_seconds: int) -> dict[str, object]:
@@ -952,6 +1030,7 @@ def main() -> int:
             discovery_errors.extend(errors)
 
         ignored_submodules: list[dict[str, str]] = []
+        ignored_worktrees: list[dict[str, str]] = []
         excluded_repositories: list[dict[str, str]] = []
         repositories: list[Path] = []
         for repo in sorted(discovered_repositories):
@@ -961,23 +1040,15 @@ def main() -> int:
             parent = superproject(repo, args.timeout_seconds)
             if parent:
                 ignored_submodules.append({"path": str(repo), "superproject": parent})
+                continue
+            # Worktrees share their main checkout's fetch; their branches are left as they are.
+            common_dir = linked_worktree_common_dir(repo, args.timeout_seconds)
+            if common_dir:
+                ignored_worktrees.append({"path": str(repo), "common_dir": common_dir})
             else:
                 repositories.append(repo)
 
-        results: list[dict[str, object]] = []
-        for repo in repositories:
-            try:
-                results.append(refresh_repository(repo, args.timeout_seconds))
-            except subprocess.TimeoutExpired as error:
-                results.append(
-                    {
-                        "path": str(repo),
-                        "status": "timeout",
-                        "error": f"command timed out after {error.timeout} seconds",
-                    }
-                )
-            except OSError as error:
-                results.append({"path": str(repo), "status": "runtime_failed", "error": str(error)})
+        results = refresh_repositories(repositories, args.timeout_seconds)
 
         branch_cleanup: dict[str, object] = {"enabled": False}
         if args.cleanup_merged_branches:
@@ -1028,6 +1099,7 @@ def main() -> int:
         summary = (
             f"discovered={len(discovered_repositories)} processed={len(repositories)} "
             f"excluded={len(excluded_repositories)} ignored_submodules={len(ignored_submodules)} "
+            f"ignored_worktrees={len(ignored_worktrees)} "
             f"fast_forwarded={counts['fast_forwarded']} "
             f"up_to_date={counts['up_to_date']} skipped={sum(value for key, value in counts.items() if key.startswith('skipped_'))} "
             f"failures={failure_count}"
@@ -1058,6 +1130,7 @@ def main() -> int:
             "discovery_errors": discovery_errors,
             "excluded_repositories": excluded_repositories,
             "ignored_submodules": ignored_submodules,
+            "ignored_worktrees": ignored_worktrees,
             "repositories": results,
             "branch_cleanup": branch_cleanup,
             "review": review,

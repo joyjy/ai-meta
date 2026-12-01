@@ -186,18 +186,18 @@ Audit 是每次必须完成的独立结算 sidecar，不是日报主题生成器
 2. pending 保留 exact run/receipt/output。pending 时长按 `receipt.json` 的修改时间计算。超过 7 天的 receipt 写入「需要你决定」一次，写明 exact receipt、owner 和两个选择：“取消 run 后按 reference discard”或“继续等待”。之后状态不变不再报告。ready 才读取 `agent-audit.yaml`，并以 recovery packet 与 effective LL 验证每个 candidate。
 3. 既存 durable fix+anchor 为 resolved；正常、不可复现或证据不足为 ignored；达到 reference 门槛才按 exact signature promoted/deferred。settlement 不表示修复已实施。
 4. 可结算 receipt 生成完整 `save-context.audit-settlement.v1` 并 settle；terminal failed 且 helper 返回 `needs_discard=true` 时按 reference discard。每个 candidate exactly once。
-5. Audit 结算只写/合并 `~/.ai/agent-frictions.md` 与 settlement/discard artifacts。结算本身不授权修复。选中的摩擦另按「Open 摩擦修复」和「改动项的验证与落地」执行。不改项目 backlog、active FF/LL，不 prune/delete workspace、不建任务、不触发远端写入。
+5. Audit 结算只经 `agent-frictions add --no-occurrence` / `record-occurrence` 登记（不带 `--no-occurrence` 会把做结算的会话本身记成一次出现），并写 settlement/discard artifacts。结算本身不授权修复。选中的摩擦另按「Open 摩擦修复」和「改动项的验证与落地」执行。不改项目 backlog、active FF/LL，不 prune/delete workspace、不建任务、不触发远端写入。
 6. 各状态与各 lane 的汇总只写入日报日志；Audit finding 只有通过“行为机制建议准入门禁”才能影响主建议。
 
 ## Open 摩擦修复
 
 每轮在 Audit 结算后检查 Open 摩擦，包括历史存量。此流程独立于前一日是否有人工作。旧条目未关闭且具备修复条件，就进入执行候选，不因“没有新 occurrence”或“没有新建议”跳过。
 
-1. 运行 `~/.ai/scripts/agent-frictions open-summary`。摘要只显示部分条目时，读取 `~/.ai/agent-frictions.md` 的 Open 标题与 signature，再按影响和可执行性选择。只展开选中条目的证据与 owner，不把摘要显示数当成总数。
+1. 运行 `~/.ai/scripts/agent-frictions list`，按影响、出现次数和可执行性选择。只用 `show` 展开选中条目的证据与 owner。
 2. 回读原失败点和当前实现。已有修复时验证原失败点，避免重复实施。仍存在时准备 exact 文件、最小 diff 和验收命令。局部工具修复不要求跨 case 证据，也不要求先换模型；跨项目行为规则仍遵守原准入。
 3. 按「改动项的验证与落地」自主修复。与其他来源共用每轮最多 3 个改动项，不另加配额。遇到排除项或并发改动时保留具体阻塞，继续其他可执行项，不停在统计或泛化建议。
 4. 修复通过并完成本地提交后，按摩擦台账现有规则关闭 exact signature。保留修复提交、原失败点验收和必要运行读回证据。默认入口改变时同步原 tool-route，规则文本仍走盲测。未确认生效的 runtime 修复保留 Open。禁止以 ignored、expired、测试无关或已有补丁为由冒充修复完成。
-5. 日报写出本轮修复、验证、提交、回退方式及未完成原因。数量以写后 `open-summary` 读回为准。历史摩擦不因建议满 14 天自动关闭。
+5. 日报写出本轮修复、验证、提交、回退方式及未完成原因。数量以写后 `list` 读回为准。历史摩擦不因建议满 14 天自动关闭。
 
 ## Automation memory hygiene
 

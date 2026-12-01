@@ -52,7 +52,7 @@ description: Route code/MR/PR, module, whole-repository, simplification and expl
 - **Evolution**：`references/evolution-review.md`，需 caller-owned round state。
 - **Two-axis**：`~/Documents/reference/matt-skills/skills/engineering/code-review/SKILL.md` ([GitHub fallback](https://github.com/mattpocock/skills/blob/main/skills/engineering/code-review/SKILL.md) if absent)，独立 Spec / Standards passes。
 - **Quality**：`~/Documents/reference/addy-agent-skills/skills/code-review-and-quality/SKILL.md` ([GitHub fallback](https://github.com/addyosmani/agent-skills/blob/main/skills/code-review-and-quality/SKILL.md) if absent)，只读 `The Five-Axis Review`、`Review Process`、`Verification` 并选择 material axes。
-- **Prune / tests**：直接读取 `references/test-prune.md` 和 `../coding-conventions/templates/testing/AGENTS.md`；前者规定评审产物，后者独立拥有测试价值标准。仍使用下面 Prune 的标签与净减结果，不递归调用 coding-conventions 或额外 specialist。
+- **Prune / tests**：直接读取 `references/test-prune.md` 和团队约定 `testing.md`（位置见 `../coding-conventions/SKILL.md`「团队约定」）；前者规定评审产物，后者独立拥有测试价值标准。仍使用下面 Prune 的标签与净减结果，不递归调用 coding-conventions 或额外 specialist。
 - **Prune（其他对象）**：`~/Documents/reference/ponytail/skills/ponytail-review/SKILL.md` ([GitHub fallback](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail-review/SKILL.md) if absent)，标记 `delete|stdlib|native|yagni|shrink`、给 replacement、按 reduction 排序，结尾 `net: -<N> lines possible.` 或 `Lean already. Ship.`。无证据的 rejected-scope residue 也算；accessibility、data-loss prevention 和最小 runnable check 不算 bloat。
 
 External lens 只继承上述窄 contract，不继承 tracker/client workflow。本机文件缺失时读取对应 GitHub fallback；两者均不可用时按本条 contract 执行，不搜索或安装替代。

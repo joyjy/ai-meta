@@ -20,6 +20,9 @@ class SaveContextTimelineTest(unittest.TestCase):
         usage = tempfile.TemporaryDirectory()
         self.addCleanup(usage.cleanup)
         self.usage_dir = usage.name
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        self.cache_dir = cache.name
 
     def run_script(self, *args: str,
                    env_extra: dict[str, str] | None = None
@@ -27,6 +30,7 @@ class SaveContextTimelineTest(unittest.TestCase):
         env = os.environ.copy()
         env["TZ"] = "Asia/Shanghai"
         env["AI_META_USAGE_DIR"] = self.usage_dir
+        env["AI_META_CACHE_DIR"] = self.cache_dir
         env.update(env_extra or {})
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
@@ -290,6 +294,44 @@ class SaveContextTimelineTest(unittest.TestCase):
                 [(s["client"], s["session_id"], s["cwd"], s["user_points"],
                   [(e["at"], e["route"], e["via"]) for e in s["route_events"]])
                  for s in data["sessions"]])
+
+    def test_sessions_cache_reuses_unchanged_transcripts_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = Path(tmp) / "projects"
+            transcript = projects / "-repo" / "s1.jsonl"
+
+            def prompt(at: str, uuid: str) -> dict[str, object]:
+                return {"type": "user", "sessionId": "s1", "uuid": uuid,
+                        "cwd": "/repo", "timestamp": at,
+                        "message": {"role": "user", "content": "secret prompt"}}
+
+            def points() -> list[str]:
+                proc = self.run_script("--from", "2026-07-23",
+                                       "--codex-home", str(Path(tmp) / "codex"),
+                                       "--claude-projects", str(projects))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                return json.loads(proc.stdout)["sessions"][0]["user_points"]
+
+            self.write_rollout(transcript, [prompt("2026-07-23T02:00:00Z", "u1")])
+            self.assertEqual(["2026-07-23T10:00:00.000+08:00"], points())
+
+            # Same size and mtime: the cached facts stand even though the text changed.
+            stat = transcript.stat()
+            self.write_rollout(transcript, [prompt("2026-07-23T03:00:00Z", "u1")])
+            os.utime(transcript, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertEqual(["2026-07-23T10:00:00.000+08:00"], points())
+
+            # A same-size rewrite with a new mtime is re-read.
+            os.utime(transcript, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+            self.assertEqual(["2026-07-23T11:00:00.000+08:00"], points())
+
+            # A grown transcript is re-read in full.
+            self.write_rollout(transcript, [prompt("2026-07-23T03:00:00Z", "u1"),
+                                            prompt("2026-07-23T04:00:00Z", "u2")])
+            self.assertEqual(["2026-07-23T11:00:00.000+08:00",
+                              "2026-07-23T12:00:00.000+08:00"], points())
+            cached = (Path(self.cache_dir) / "save-context-timeline" / "sessions.json").read_text()
+            self.assertNotIn("secret prompt", cached)
 
 
 if __name__ == "__main__":

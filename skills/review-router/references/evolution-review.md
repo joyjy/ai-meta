@@ -37,6 +37,6 @@ If required inputs cannot be resolved from the caller, report the exact missing 
 
 ## Ownership
 
-review-router does not persist fingerprints, rounds, verdicts, retries, sessions, WorkItems, loop-ledger events, or arbitration state. loop-ledger, Symphony, or another harness owns those transitions and decides when the maximum round requires human arbitration.
+review-router does not persist fingerprints, rounds, verdicts, retries, sessions, loop-ledger events, or arbitration state. loop-ledger or another harness owns those transitions and decides when the maximum round requires human arbitration.
 
 The evolution result contains the reviewed revision, selected atomic strategy, verdict, findings, closed prior findings, remaining proof boundary, and the caller's next required action.

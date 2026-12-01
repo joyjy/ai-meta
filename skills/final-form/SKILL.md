@@ -1,6 +1,6 @@
 ---
 name: final-form
-description: Turn a request, context next step, GTD item, or follow-up into an executable final-form for Codex, Symphony, or a human. Use for ff, final form, work order, clarify the requirement, make this dispatchable, prepare for Symphony, or asking whether a next step is ready to execute.
+description: Turn a request, context next step, GTD item, or follow-up into an executable final-form for Codex or a human. Use for ff, final form, work order, clarify the requirement, make this dispatchable, or asking whether a next step is ready to execute.
 ---
 
 # final-form
@@ -39,7 +39,7 @@ Use this only when a known target admits materially different terminal effects, 
 
 ## References
 
-- Read `references/work-order-contract.md` for machine form, inventory, continuation, verification loops, non-default parallelization, context output, Symphony, loop-ledger handoff, or automation signals.
+- Read `references/work-order-contract.md` for machine form, inventory, continuation, verification loops, non-default parallelization, context output, loop-ledger handoff, or automation signals.
 - Read `references/dispatch-and-regression.md` only for persistence, dispatch, post-ready correction, verification evidence, or regression handling.
 
 References are direct and do not route onward.

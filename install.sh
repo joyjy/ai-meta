@@ -86,12 +86,9 @@ echo "[preflight] cross-client skill invocation policies"
 echo ""
 echo "[core] instructions.md -> ~/.ai/"
 symlink "$REPO/instructions.md" "$AI/instructions.md"
+symlink "$REPO/instructions.antigravity.md" "$AI/instructions.antigravity.md"
 symlink "$REPO/tool-routes.md" "$AI/tool-routes.md"
 symlink "$REPO/route-context.json" "$AI/route-context.json"
-if [ ! -e "$AI/agent-frictions.md" ]; then
-  touch "$AI/agent-frictions.md"
-  echo "  created local runtime: $AI/agent-frictions.md"
-fi
 
 # ── commands ──────────────────────────────────────────────────────────────────
 echo ""
@@ -199,15 +196,112 @@ for dst in "${!TOOL_DIRS[@]}"; do
 done
 
 echo ""
+echo "[claude] Claude-only rules -> ~/.claude/rules/"
+# ~/.claude/rules/*.md load at launch, so ~/.claude/CLAUDE.md stays a plain link to the core.
+mkdir -p "$AI/rules/claude"
+for f in "$REPO/rules/claude"/*.md; do
+  symlink "$f" "$AI/rules/claude/$(basename "$f")"
+done
+for link in "$AI/rules/claude"/*.md; do
+  if [ -L "$link" ] && [ ! -e "$link" ]; then
+    rm -f "$link"
+    echo "  removed stale rule: $link"
+  fi
+done
+link_if_unclaimed "$AI/rules/claude" "$HOME/.claude/rules"
+
+echo ""
+echo "[codex] Codex-only rules -> developer_instructions"
+"$REPO/scripts/sync-codex-instructions" sync >/dev/null
+echo "  ok: ~/.codex/config.toml developer_instructions <- instructions.codex.md"
+
+echo ""
 echo "[kimi/pi] shared instructions and skills"
 link_if_unclaimed "$AI/instructions.md" "$HOME/.agents/AGENTS.md"
 link_if_unclaimed "$AI/instructions.md" "$HOME/.pi/agent/AGENTS.md"
 link_if_unclaimed "$AGENTS_SKILLS" "$HOME/.pi/agent/skills"
 
+echo ""
+echo "[antigravity] shared instructions, skills and command aliases"
+# Antigravity cuts each rule file at 24,000 bytes on a line boundary, silently.
+for rule_file in instructions.md instructions.antigravity.md; do
+  if [ "$(wc -c < "$REPO/$rule_file")" -gt 24000 ]; then
+    echo "  FAIL: $rule_file is over Antigravity's 24,000-byte rule limit" >&2
+    exit 1
+  fi
+done
+link_if_unclaimed "$AI/instructions.md" "$HOME/.gemini/config/AGENTS.md"
+link_if_unclaimed "$AI/instructions.antigravity.md" "$HOME/.gemini/GEMINI.md"
+link_if_unclaimed "$AGENTS_SKILLS" "$HOME/.gemini/config/skills"
+python3 - "$REPO/commands" "$AI/antigravity/command-skills" "$HOME/.gemini/config/skills.json" <<'PY'
+import json
+from pathlib import Path
+import shutil
+import sys
+
+commands_dir = Path(sys.argv[1])
+out_dir = Path(sys.argv[2]).expanduser().resolve()
+skills_json = Path(sys.argv[3])
+entry_path = str(out_dir)
+legacy_entry_path = "~/.ai/antigravity/command-skills"
+
+out_dir.mkdir(parents=True, exist_ok=True)
+expected = set()
+
+for src in sorted(commands_dir.glob("*.md")):
+    name = src.stem
+    expected.add(name)
+    text = src.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if len(lines) >= 3 and lines[0] == "---":
+        end = lines.index("---", 1)
+        fm = [line for line in lines[1:end] if not line.startswith("name:")]
+        body = "\n".join(lines[end + 1 :]).lstrip("\n")
+    else:
+        fm = []
+        body = text.lstrip("\n")
+    fm = [f"name: {name}", *fm]
+    if not any(line.startswith("disable-model-invocation:") for line in fm):
+        fm.append("disable-model-invocation: true")
+    rendered = "---\n" + "\n".join(fm) + "\n---\n\n" + body.rstrip("\n") + "\n"
+    dst = out_dir / name / "SKILL.md"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.exists() or dst.read_text(encoding="utf-8") != rendered:
+        dst.write_text(rendered, encoding="utf-8")
+        print(f"  synced alias: {dst} <- {src}")
+    else:
+        print(f"  ok (alias): {dst}")
+
+for existing in sorted(out_dir.iterdir()):
+    if existing.is_dir() and existing.name not in expected:
+        shutil.rmtree(existing)
+        print(f"  removed stale alias: {existing}")
+
+data = json.loads(skills_json.read_text(encoding="utf-8")) if skills_json.exists() else {}
+entries = [
+    item for item in data.get("entries", [])
+    if not (isinstance(item, dict) and item.get("path") == legacy_entry_path)
+]
+changed = len(entries) != len(data.get("entries", []))
+if not any(isinstance(item, dict) and item.get("path") == entry_path for item in entries):
+    entries.append({"path": entry_path})
+    changed = True
+if changed:
+    data["entries"] = entries
+    skills_json.parent.mkdir(parents=True, exist_ok=True)
+    skills_json.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"  registered: {entry_path} in {skills_json}")
+else:
+    print(f"  ok (registered): {entry_path} in {skills_json}")
+PY
+
 # ── scripts ───────────────────────────────────────────────────────────────────
 echo ""
 echo "[scripts] selected helpers -> ~/.ai/scripts/"
+# The two status line entries exec the shared renderer next to them.
+symlink "$REPO/scripts/statusline" "$AI/scripts/statusline"
 symlink "$REPO/scripts/claude-statusline" "$AI/scripts/claude-statusline"
+symlink "$REPO/scripts/antigravity-statusline" "$AI/scripts/antigravity-statusline"
 symlink "$REPO/scripts/claude-notify" "$AI/scripts/claude-notify"
 symlink "$REPO/scripts/clean-codex-logs.sh" "$AI/scripts/clean-codex-logs.sh"
 symlink "$REPO/scripts/codex-approval-records.sh" "$AI/scripts/codex-approval-records.sh"
@@ -242,7 +336,6 @@ symlink "$REPO/scripts/ll-ledger" "$AI/scripts/ll-ledger"
 symlink "$REPO/scripts/ll-hot-block" "$AI/scripts/ll-hot-block"
 symlink "$REPO/scripts/ll-turn" "$AI/scripts/ll-turn"
 symlink "$REPO/scripts/ll-compile" "$AI/scripts/ll-compile"
-symlink "$REPO/scripts/ll-workitem" "$AI/scripts/ll-workitem"
 symlink "$REPO/scripts/ll_contract_file.py" "$AI/scripts/ll_contract_file.py"
 symlink "$REPO/scripts/ll_compiler.py" "$AI/scripts/ll_compiler.py"
 symlink "$REPO/scripts/agent-frictions" "$AI/scripts/agent-frictions"
@@ -255,9 +348,13 @@ symlink "$REPO/scripts/rule-eval" "$AI/scripts/rule-eval"
 symlink "$REPO/scripts/rule_eval.py" "$AI/scripts/rule_eval.py"
 symlink "$REPO/scripts/claude-session-title" "$AI/scripts/claude-session-title"
 symlink "$REPO/scripts/claude_session_title.py" "$AI/scripts/claude_session_title.py"
+symlink "$REPO/scripts/antigravity-session-title" "$AI/scripts/antigravity-session-title"
+symlink "$REPO/scripts/antigravity_session_title.py" "$AI/scripts/antigravity_session_title.py"
 symlink "$REPO/scripts/amt-git-refresh" "$AI/scripts/amt-git-refresh"
 symlink "$REPO/scripts/sync-mcp-config" "$AI/scripts/sync-mcp-config"
 symlink "$REPO/scripts/sync_mcp_config.py" "$AI/scripts/sync_mcp_config.py"
+symlink "$REPO/scripts/sync-codex-instructions" "$AI/scripts/sync-codex-instructions"
+symlink "$REPO/scripts/sync_codex_instructions.py" "$AI/scripts/sync_codex_instructions.py"
 symlink "$REPO/scripts/validate-skill" "$AI/scripts/validate-skill"
 symlink "$REPO/sync-conventions.sh" "$AI/scripts/sync-conventions.sh"
 symlink "$REPO/skills/coding-conventions/node-test-kit/bin/node-test-kit.mjs" "$AI/scripts/node-test-kit"
@@ -266,6 +363,7 @@ if [ -L "$AI/claude-bypass.sh" ]; then
   echo "  removed stale script: $AI/claude-bypass.sh"
 fi
 cleanup_ai_script_symlink "ll-state"
+cleanup_ai_script_symlink "ll-workitem"
 cleanup_ai_script_symlink "save-context-recover"
 cleanup_ai_script_symlink "rr-state"
 cleanup_ai_script_symlink "verify-rr-contract"

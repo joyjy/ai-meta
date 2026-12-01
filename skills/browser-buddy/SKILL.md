@@ -19,7 +19,7 @@ If the user's request combines modes, preserve each mode's authority boundary an
 
 ## Execution Runtime
 
-For work in the user's real Chrome session, prefer Kimi WebBridge when its daemon and extension are healthy. Read its installed `kimi-webbridge` skill for call mechanics, then read [references/runtime-routing.md](references/runtime-routing.md) for session identity, action budget, single-writer handoff, escalation, and fallback. This preference does not override the connector, HTTP, or project-test routes below.
+For work in the user's real Chrome session, prefer Kimi WebBridge when its daemon and extension are healthy, and read its installed `kimi-webbridge` skill for call mechanics. Read [references/runtime-routing.md](references/runtime-routing.md) to choose the runtime for agent-owned scripted or debugging work (`playwright-cli`, Chrome DevTools, CUA) and for session identity, action budget, single-writer handoff, escalation, and fallback. This preference does not override the connector, HTTP, or project-test routes below.
 
 ## Shared Contract
 

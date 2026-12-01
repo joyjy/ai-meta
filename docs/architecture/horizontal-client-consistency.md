@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Horizontal client consistency
-description: Source, aggregation, and client adapter layers for Claude Code, OpenCode, Codex, Kimi Code, and Pi.
+description: Source, aggregation, and client adapter layers for Claude Code, OpenCode, Codex, Kimi Code, Pi, and Antigravity.
 resource:
 tags: [ai-meta, architecture, clients]
 ---
@@ -10,7 +10,7 @@ tags: [ai-meta, architecture, clients]
 
 ## Scope
 
-本文件记录 ai-meta 的水平维度：Claude Code、OpenCode、Codex、Kimi Code、Pi 如何在各自能力边界内共享规则、入口和本机运行态桥接。
+本文件记录 ai-meta 的水平维度：Claude Code、OpenCode、Codex、Kimi Code、Pi、Antigravity 如何在各自能力边界内共享规则、入口和本机运行态桥接。
 
 ## Current Facts
 
@@ -20,7 +20,7 @@ ai-meta 的水平维度是三层适配：
 owner repositories  可版本管理的源文件层
 <maintenance-checkout>/   全局底座、ai-meta 自有 workflow 与发布注册
 ~/.ai/              本机运行态聚合层
-工具配置目录         Claude Code / OpenCode / Codex / Kimi Code / Pi 的最后一跳适配层
+工具配置目录         Claude Code / OpenCode / Codex / Kimi Code / Pi / Antigravity 的最后一跳适配层
 ```
 
 原则：源文件进 repo，运行态留本机，客户端目录保持薄软链。
@@ -29,6 +29,7 @@ owner repositories  可版本管理的源文件层
 
 ```text
 instructions.md         全局 agent 指令
+rules/claude/           Claude Code 用户级规则，整目录发布到 ~/.claude/rules/
 tool-routes.md          任务意图到稳定工具入口的路由
 .agents/plugins/        Codex 本地 plugin marketplace 描述
 plugins/*/.codex-plugin/ Codex plugin manifest
@@ -45,13 +46,15 @@ install.sh              发布软链到本机运行态
 
 ```text
 ~/.ai/instructions.md    -> <maintenance-checkout>/instructions.md
+~/.ai/instructions.antigravity.md -> <maintenance-checkout>/instructions.antigravity.md
+~/.ai/rules/claude/      -> <maintenance-checkout>/rules/claude/*.md
 ~/.ai/tool-routes.md     -> <maintenance-checkout>/tool-routes.md
-~/.ai/agent-frictions.md 本机可复现工具摩擦和改善队列，不进 Git
+~/.ai/frictions/         本机摩擦登记（JSONL）与客观事件，只经 agent-frictions 读写，不进 Git
 ~/.ai/commands/          -> <maintenance-checkout>/commands/*.md
+~/.ai/antigravity/command-skills/ -> 由 install.sh 从 commands/*.md 生成的 Antigravity 缩写薄包装（均带 disable-model-invocation: true）
 ~/.ai/scripts/           -> <maintenance-checkout>/scripts/ 中稳定发布的 helper
 ~/.ai/mcp/config.json    本机私有 MCP 运行态配置，不进 git
 ~/.ai/contexts/          本机 context 恢复索引，不进 git
-~/.ai/work-items/        本机 WorkItem 交换区，不进 git
 ```
 
 客户端适配层：
@@ -59,10 +62,16 @@ install.sh              发布软链到本机运行态
 ```text
 ~/.config/opencode/AGENTS.md  -> ~/.ai/instructions.md
 ~/.claude/CLAUDE.md           -> ~/.ai/instructions.md
+~/.claude/rules/              -> ~/.ai/rules/claude/  # Claude Code 补充层，用户级规则目录，启动时加载
 ~/.codex/AGENTS.md            -> ~/.ai/instructions.md
+~/.codex/config.toml          developer_instructions 受管块 <- instructions.codex.md（sync-codex-instructions 写入，新会话生效）
 ~/.agents/AGENTS.md           -> ~/.ai/instructions.md  # Kimi Code 全局规则
 ~/.pi/agent/AGENTS.md         -> ~/.ai/instructions.md
 ~/.pi/agent/skills/           -> ~/.agents/skills/
+~/.gemini/config/AGENTS.md    -> ~/.ai/instructions.md  # Antigravity 全局规则：每个规则文件 24,000 字节（展开引用后），超出按行截断
+~/.gemini/GEMINI.md           -> ~/.ai/instructions.antigravity.md  # Antigravity 补充层（2026-11-20 会话自述：作为 RULE[user_global] 注入在 core 之前）
+~/.gemini/config/skills/      -> ~/.agents/skills/
+~/.gemini/config/skills.json  注册 ~/.ai/antigravity/command-skills/，暴露 /bb../rr 缩写 slash 命令
 
 ~/.config/opencode/commands/  -> ~/.ai/commands/
 ~/.claude/commands/           -> ~/.ai/commands/
@@ -71,8 +80,24 @@ install.sh              发布软链到本机运行态
 ~/.claude/skills/             -> ~/.ai/skills/
 ~/.agents/skills/             -> <maintenance-checkout>/skills/ + registered owner-repo skills
 ~/.codex/plugins/cache/       Codex plugin 安装缓存，本机运行态
-~/.claude/settings.json       本机运行态：status line 指向 ~/.ai/scripts/claude-statusline，Notification hook 指向 ~/.ai/scripts/claude-notify，UserPromptSubmit hook 直接运行本 checkout 的 route-context 脚本
+~/.claude/settings.json       本机运行态：status line 指向 ~/.ai/scripts/claude-statusline，Notification hook 指向 ~/.ai/scripts/claude-notify，UserPromptSubmit hook 直接运行本 checkout 的 route-context 脚本，SessionStart / Stop / StopFailure 的后台 hook 运行 session-inbox-wake.js 等待 RS 会话信箱，StopFailure（server_error）另运行 session-resume-after-drop.js 断线续跑
+~/.gemini/config/hooks.json   本机运行态：PreInvocation hook 直接运行本 checkout 的 route-context-antigravity.js 脚本（每轮首次调用注入 route context；每次调用前经 agent-inbox.js 认领本会话的 RS 信箱和本 cmux surface 的排队消息并注入；连续自动唤醒达到 wake-guard.js 的上限后暂停认领，等用户输入）
+~/.gemini/antigravity-cli/settings.json 本机运行态：status line 指向 ~/.ai/scripts/antigravity-statusline
 ```
+
+全局规则分两层。`instructions.md` 是六端共用的 core，各端软链直读，改动立即生效；只对单个客户端有效的规则放该客户端的补充层，不写进 core。现在 Claude Code、Codex 和 Antigravity 有补充层：
+
+- Claude Code：`rules/claude/` 整目录经 `~/.ai/rules/claude/` 软链为 `~/.claude/rules/`，补充规则是其中的 `instructions.claude.md`。Claude Code 启动时自动加载用户级规则目录，不用在 `CLAUDE.md` 里写 `@` 导入，所以 `~/.claude/CLAUDE.md` 仍直接链到 core。新增规则文件放进 `rules/claude/` 后运行 `install.sh`，新会话生效。
+
+- Codex：`instructions.codex.md` 由 `scripts/sync-codex-instructions sync`（`install.sh` 会运行）写进 `~/.codex/config.toml` 开头的 `developer_instructions` 受管块，新 Codex 会话开始时读取，改源文件后要重新同步。
+- Antigravity：`instructions.antigravity.md` 经 `~/.ai/` 软链到 `~/.gemini/GEMINI.md`，新会话读取。它是单独的规则文件，另有 24,000 字节额度。Antigravity 的 `/learn` 可能往这个文件追加规则，追加内容会出现在 ai-meta 的未提交改动里，按普通改动审。
+
+加客户端特定规则时，按各端的遵守程度选方式（用户判断，2026-12-01）：
+
+- Claude Code 和 Antigravity 遵守规则文件，规则直接写进各自的补充层。
+- Codex 对规则文件遵守较差。要它稳定做到的行为，用 UserPromptSubmit hook 每轮注入。现有例子是 `plugins/route-context/hooks/codex-response-style.js`，做法见 `docs/runbook/codex-response-style.md`。
+
+Antigravity 静默截断超限的规则文件，所以 core 和补充层都不超过 24,000 字节，`install.sh` 超限即失败。全局规则和常驻规则另外共用 20,000 token 的总预算。超出预算的规则只显示文件路径，由 agent 按需读取。所以补充层保持短小。
 
 Codex 没有本地 slash command / subagent 目录概念，因此共享全局指令，并通过可发现
 skills、MCP tools、单一脚本入口或 Codex plugin lifecycle hooks 桥接能力。repo 可维护本地

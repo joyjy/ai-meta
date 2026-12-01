@@ -42,6 +42,8 @@ REQUIRED_WORKSTREAM_KEYS = {
     "next_step",
     "details",
 }
+# GTD matches source_refs by exact sourceRef equality to assign task ownership.
+OPTIONAL_WORKSTREAM_KEYS = {"source_refs"}
 WORKSTREAM_STATES = {"active", "parked", "blocked", "closure-candidate"}
 
 
@@ -292,7 +294,9 @@ def parse_workstream_payload(text: str) -> tuple[dict[str, Any], str]:
     if missing:
         raise ValueError("workstream payload missing required key(s): " +
                          ", ".join(missing))
-    unknown = sorted(set(loaded).difference(REQUIRED_WORKSTREAM_KEYS))
+    unknown = sorted(
+        set(loaded).difference(REQUIRED_WORKSTREAM_KEYS |
+                               OPTIONAL_WORKSTREAM_KEYS))
     if unknown:
         raise ValueError("workstream payload has unknown key(s): " +
                          ", ".join(unknown))
@@ -316,6 +320,13 @@ def parse_workstream_payload(text: str) -> tuple[dict[str, Any], str]:
         key: loaded[key]
         for key in ("state", "summary", "doing", "blocked", "next_step")
     }
+    if "source_refs" in loaded:
+        refs = loaded["source_refs"]
+        if not isinstance(refs, list) or not all(
+                isinstance(ref, str) and ref.strip() for ref in refs):
+            raise ValueError(
+                "workstream source_refs must be a list of non-empty strings")
+        route_data["source_refs"] = refs
     return route_data, details.strip()
 
 
@@ -354,6 +365,11 @@ def merge_workstream(path: Path, abbr: str, workstream: str, text: str) -> str:
     route_data, details = parse_workstream_payload(text)
     data, body = load_context(path, abbr)
     workstreams = data["workstreams"]
+    previous = workstreams.get(workstream)
+    # Omitted source_refs keep the declared ownership; an explicit [] clears it.
+    if ("source_refs" not in route_data and isinstance(previous, dict)
+            and "source_refs" in previous):
+        route_data["source_refs"] = previous["source_refs"]
     workstreams[workstream] = route_data
     data["updated"] = datetime.now().date().isoformat()
     body = merge_workstream_details(body, workstream, details,

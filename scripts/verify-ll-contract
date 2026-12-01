@@ -49,7 +49,7 @@ NEXT_ACTIONS = {
     "next_ff",
 }
 ADAPTERS = {
-    "manual_report", "codex_goal", "symphony_workitem", "gtd_task", "unknown"
+    "manual_report", "codex_goal", "gtd_task", "unknown"
 }
 DISPATCH_TARGETS = {
     "manual", "ff", "load-context", "engineering-exit", "save-context"

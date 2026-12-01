@@ -472,7 +472,7 @@ class SaveContextAuditRsTest(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            durable_ref = str(root / "agent-frictions.md") + "#examplesignature"
+            durable_ref = "agent-frictions:example.signature"
             settlement_input = root / "settlement-input.json"
             settlement_input.write_text(
                 json.dumps({
@@ -493,7 +493,6 @@ class SaveContextAuditRsTest(unittest.TestCase):
                             "disposition": "promoted",
                             "destination": "global_friction",
                             "reason": "prompt compiler owns the correction",
-                            "durable_ref": durable_ref,
                             "signature": "example.signature",
                         },
                     ],
@@ -501,18 +500,20 @@ class SaveContextAuditRsTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            settled = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT),
-                    "settle",
-                    "--receipt", str(receipt_path),
-                    "--input", str(settlement_input),
-                ],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+            frictions = root / "frictions"
+            settle_command = [sys.executable, str(SCRIPT), "settle", "--receipt", str(receipt_path),
+                              "--input", str(settlement_input), "--frictions-root", str(frictions)]
+            # A promoted signature must already be registered: the filled-in ref would otherwise dangle.
+            unregistered = subprocess.run(settle_command, text=True, capture_output=True, check=False)
+            self.assertNotEqual(0, unregistered.returncode)
+            self.assertIn("add --no-occurrence", unregistered.stderr)
+            subprocess.run(
+                [sys.executable, str(SCRIPT.with_name("agent_frictions.py")), "--root", str(frictions), "add",
+                 "--no-occurrence", "--signature", "example.signature", "--title", "t", "--scene", "s",
+                 "--obstacle", "o", "--fallback", "f", "--impact", "i", "--fix", "x"],
+                text=True, capture_output=True, check=True)
+
+            settled = subprocess.run(settle_command, text=True, capture_output=True, check=False)
 
             self.assertEqual(0, settled.returncode, settled.stderr)
             payload = json.loads(settled.stdout)
@@ -523,6 +524,11 @@ class SaveContextAuditRsTest(unittest.TestCase):
             self.assertEqual(
                 ["example.signature", "example.signature"],
                 [item["signature"] for item in payload["items"]],
+            )
+            # An omitted ref is filled in; record-occurrence accepts only this form.
+            self.assertEqual(
+                [durable_ref, durable_ref],
+                [item["durable_ref"] for item in payload["items"]],
             )
 
     def test_discard_then_prune_preserves_tombstone(self) -> None:

@@ -344,6 +344,46 @@ class GitlabProjectLintTest(unittest.TestCase):
                                    str(path)]), 0)
             self.assertIn("status: SKIP", output.getvalue())
 
+    def test_integration_ontest_is_allowed_only_for_app_service(self):
+        repo = "example-org/idp/idp-app-service"
+        exact_url = f"https://gitlab.example.com/{repo}"
+        extension = r"^(?:(epic|feat|fix|test|doc|proposal)-|integration-ontest$)"
+        for url, rule, settings, violations in (
+            (exact_url, extension, "PASS", ["integration-ontest-extra"]),
+            (exact_url, self.mod.DEFAULT_BRANCH_NAME_REGEX, "PASS", ["integration-ontest-extra"]),
+            (f"https://another.gitlab.example/{repo}", extension, "CHANGE",
+             ["integration-ontest", "integration-ontest-extra"]),
+        ):
+            with self.subTest(url=url, rule=rule):
+                responses = {
+                    "approvals": self.mod.APPROVAL_SETTINGS,
+                    "approval_rules": [{"name": "All Members", **self.mod.ALL_MEMBERS_RULE_SETTINGS}],
+                    "push_rule": {"branch_name_regex": rule},
+                    "protected_branches": [{
+                        "name": "master", "merge_access_levels": [{"access_level": 30}],
+                        "push_access_levels": [{"access_level": 0}],
+                    }],
+                    "branches?per_page=100&page=1": [
+                        {"name": name} for name in (
+                            "master", "fix-device", "integration-ontest", "integration-ontest-extra")
+                    ],
+                }
+                project = {
+                    **self.mod.COMMON_PROJECT_SETTINGS, "web_url": url,
+                    "default_branch": "master", "squash_option": "default_on",
+                }
+                self.mod.glab_json = lambda endpoint, _: responses.get(
+                    endpoint.rsplit("/", 1)[-1], project)
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    code = self.mod.main([
+                        "--repo", repo, "--flow", "l1", "--json", "--scan-branches",
+                    ])
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["status"], settings)
+                self.assertEqual(result["branch_scan"]["violations"], violations)
+                self.assertEqual(code, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

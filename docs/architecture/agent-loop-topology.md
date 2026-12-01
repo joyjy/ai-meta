@@ -99,7 +99,7 @@ state 或遇到必须叫人的 checkpoint。
   不存在全局 active contract，也不得扫描“最新 contract”猜目标。
 - contract 拥有 scope、authorization、checkpoints、acceptance evidence、self-repair budget
   和 exit state。
-- 当前 runtime adapter 支持 Codex goal 和 Claude Code `/goal`。exact contract 写入并验证后，Codex 由显式授权的 `create_goal` 续轮；Claude Code 的 agent 无法执行 `/goal`，由用户粘贴 `ll-goal-objective --host claude` 输出的一行启动。两者共用 `codex_goal` adapter 值。其他 adapter 值只保留 legacy contract 验证兼容，不代表当前 loop-ledger 可以 dispatch；Symphony、GTD 或 manual runtime 后续需要独立适配。
+- 当前 runtime adapter 支持 Codex goal 和 Claude Code `/goal`。exact contract 写入并验证后，Codex 由显式授权的 `create_goal` 续轮；Claude Code 的 agent 无法执行 `/goal`，由用户粘贴 `ll-goal-objective --host claude` 输出的一行启动。两者共用 `codex_goal` adapter 值。其他 adapter 值只保留 legacy contract 验证兼容，不代表当前 loop-ledger 可以 dispatch；GTD 或 manual runtime 后续需要独立适配。
 - pre-prompt hook 可以注入 surface 和 capability 事实，但不能创建 goal、分发 WorkItem 或
   绕过 contract verifier 与用户授权。
 - goal loop 只在已授权范围内自修复；scope change、remote write、destructive action、
@@ -211,9 +211,7 @@ time 或 proactive trigger 可以只产生 attention，不必总是启动 agent�
 - GTD 的 `docs/architecture/event-driven-ownership.md` 拥有 MR event、ReviewEngagement、revision-bound
   RunIntent、freshness reconcile 和 reviewed state；`docs/architecture/attention-control-plane.md`
   拥有 need-me projection 与 source-side resolution 边界。
-- GTD 的 `docs/architecture/workitem-projection.md` 拥有非 MR WorkItem projection、tracker lifecycle、
-  resource 和 source closeout；Rollerskate 的
-  `docs/architecture/local-review.md` 拥有 Agent Run、Session、workspace authority、执行与 trace。
+- Rollerskate 的 `docs/architecture/local-review.md` 拥有 Agent Run、Session、workspace authority、执行与 trace。
 - `final-form` 的 `references/work-order-contract.md` 拥有 advisory `automation_candidate` 的识别门槛和输出契约；它不授予 Run authority。
 - context 只保存恢复 route、当前状态和 next work order；session history 只提供调查证据，
   两者都不替代对应项目的 durable facts。

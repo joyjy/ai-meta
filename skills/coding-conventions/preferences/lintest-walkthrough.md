@@ -1,6 +1,6 @@
 # IDaaS lintest MR Walkthrough
 
-本规则适用于 `~/Documents/projects/idp-*` 中影响运行行为、接口、配置或业务流程的变更；纯文档变更不触发版本回归。
+本规则适用于 `~/Documents/projects/idp-*` 中服务仓影响运行行为、接口、配置或业务流程的变更；纯文档变更不触发版本回归。`idp-auth-ui` 和 `idp-account-ui` 的改动不适用本规则，按 coding-conventions 的 UI 集成路由处理。
 
 按以下顺序完成 walkthrough：
 

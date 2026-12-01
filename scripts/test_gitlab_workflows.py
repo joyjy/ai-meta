@@ -108,12 +108,74 @@ class GitlabWorkflowTest(unittest.TestCase):
         self.assertEqual(124, proc.returncode, proc.stderr)
         self.assertEqual('timeout', json.loads(proc.stdout)['outcome'])
 
+    def test_wait_recovers_transient_read_without_changing_pipeline(self):
+        proc, state = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p', '--interval', '0.001'], [
+            {'response': PROJECT},
+            {'expect': ['projects/7/pipelines/81'], 'code': 1, 'error': 'net/http: TLS handshake timeout'},
+            {'expect': ['projects/7/pipelines/81'], 'response': PIPELINE},
+            {'response': []},
+        ])
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['complete'])
+        self.assertFalse(state['steps'])
+
+    def test_wait_does_not_retry_permission_errors_or_retry_forever(self):
+        for error, attempts in [('HTTP 403 Forbidden', 1), ('HTTP 503 Service Unavailable', 3)]:
+            with self.subTest(error=error):
+                proc, state = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p', '--interval', '0.001'], [
+                    {'response': PROJECT}, *[{'code': 1, 'error': error} for _ in range(attempts)],
+                ])
+                self.assertEqual(1, proc.returncode, proc.stderr)
+                self.assertEqual('error', json.loads(proc.stdout)['outcome'])
+                self.assertIn(error, json.loads(proc.stdout)['error'])
+                self.assertFalse(state['steps'])
+
+    def test_wait_retry_delay_respects_total_deadline(self):
+        proc, state = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p', '--timeout', '0.4'], [
+            {'response': PROJECT}, {'code': 1, 'error': 'TLS handshake timeout'},
+        ])
+        self.assertEqual(124, proc.returncode, proc.stderr)
+        self.assertEqual('timeout', json.loads(proc.stdout)['outcome'])
+        self.assertFalse(state['steps'])
+
     def test_manual_pipeline_is_not_success(self):
         proc, _ = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p'], [
             {'response': PROJECT}, {'response': {**PIPELINE, 'status': 'manual'}}, {'response': []},
         ])
         self.assertEqual(3, proc.returncode, proc.stderr)
         self.assertFalse(json.loads(proc.stdout)['complete'])
+
+    def test_fail_fast_returns_on_first_blocking_job_failure(self):
+        running = {**PIPELINE, 'status': 'running'}
+        proc, state = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p', '--fail-fast', '--interval', '0.001'], [
+            {'response': PROJECT},
+            {'response': running},
+            {'expect': ['--paginate'], 'response': [{'id': 1, 'name': 'lint', 'status': 'failed', 'allow_failure': True}]},
+            {'response': running},
+            {'expect': ['--paginate'], 'response': [{'id': 2, 'name': 'test', 'status': 'failed', 'allow_failure': False}]},
+        ])
+        self.assertEqual(3, proc.returncode, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual('job_failed', result['outcome']); self.assertFalse(result['complete'])
+        self.assertEqual('test', result['jobs'][0]['name']); self.assertFalse(state['steps'])
+
+    def test_inline_comment_finds_file_beyond_first_diff_page(self):
+        paths = [{'new_path': f'src/{i}.ts', 'old_path': f'src/{i}.ts'} for i in range(101)]
+        proc, state = self.call('gitlab-mr', [
+            'comments', 'add', '12', '-R', 'g/p', '--hostname', 'gitlab.example',
+            '--inline', '--file', 'src/100.ts', '--line', '71', '--message', 'Review', '--dry-run',
+        ], [
+            {'response': [{'id': 1, 'base_commit_sha': 'base',
+                           'start_commit_sha': 'start', 'head_commit_sha': SHA}]},
+            {'expect': ['--paginate', '--output', 'ndjson', '--hostname', 'gitlab.example',
+                        'projects/g%2Fp/merge_requests/12/diffs?per_page=100'], 'response': paths},
+        ])
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        position = json.loads(proc.stdout)['payload']['position']
+        self.assertEqual(('src/100.ts', 71, SHA),
+                         (position['new_path'], position['new_line'], position['head_sha']))
+        self.assertFalse(state['steps'])
+        self.assertTrue(all('--input' not in call['args'] for call in state['calls']))
 
     def test_title_and_exact_description_share_one_write(self):
         # Legacy Managed PR Agent tails lack the footer required by --description-file.
@@ -123,11 +185,14 @@ class GitlabWorkflowTest(unittest.TestCase):
         proc, state = self.call('gitlab-mr', ['update', '12', '-R', 'g/p', '--hostname', 'gitlab.example',
                                           '--title', 'After', '--replace', 'old', 'new'], [
             {'response': before}, {'response': before},
-            {'expect': ['PUT', '--header', 'Content-Type: application/json'], 'response': after}, {'response': after},
+            {'expect': ['PUT', '--header', 'Content-Type: application/json'], 'response': after},
+            {'response': {**after, 'squash': False}},
         ])
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual(after, state['calls'][2]['body'])
-        self.assertEqual(['description', 'title'], json.loads(proc.stdout)['verified_fields'])
+        result = json.loads(proc.stdout)
+        self.assertEqual(['description', 'title'], result['verified_fields'])
+        self.assertIn('squash is off', result['warnings'][0]); self.assertIn('squash is off', proc.stderr)
 
     def test_replace_refuses_duplicates_and_concurrent_edits(self):
         for before, later in [({'description': 'old old'}, None),

@@ -43,7 +43,7 @@ def unique(values: list[str]) -> list[str]:
     return list(dict.fromkeys(value for value in values if value))
 
 
-def compile_contract(payload: dict[str, Any], *, workitem: bool = False) -> dict[str, Any]:
+def compile_contract(payload: dict[str, Any]) -> dict[str, Any]:
     ff = payload.get("ff")
     if not isinstance(ff, dict):
         raise ValueError("ff must be an object")
@@ -52,8 +52,6 @@ def compile_contract(payload: dict[str, Any], *, workitem: bool = False) -> dict
         ff, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     source_id = text(payload.get("id"))
-    if workitem and not source_id:
-        raise ValueError("id is required")
     if not source_id:
         source_id = "ff-" + hashlib.sha256(ff_bytes).hexdigest()[:12]
 
@@ -68,14 +66,10 @@ def compile_contract(payload: dict[str, Any], *, workitem: bool = False) -> dict
     if string_list(ff.get("blocking_questions")):
         raise ValueError("ff.blocking_questions must be empty")
     dispatch_target = text(ff.get("dispatch_target")) or "codex"
-    allowed_dispatch_targets = {"codex", "symphony"} if workitem else {"codex"}
-    if dispatch_target not in allowed_dispatch_targets:
-        raise ValueError(
-            "loop-ledger requires ff.dispatch_target=codex; the WorkItem "
-            "compatibility entry also accepts symphony")
+    if dispatch_target != "codex":
+        raise ValueError("loop-ledger requires ff.dispatch_target=codex")
 
-    source = text(payload.get("authorization_source")) or (
-        "user_confirmation" if workitem else "user_request")
+    source = text(payload.get("authorization_source")) or "user_request"
     if source not in {"user_request", "user_confirmation"}:
         raise ValueError(
             "authorization_source must be user_request or user_confirmation")
@@ -85,10 +79,9 @@ def compile_contract(payload: dict[str, Any], *, workitem: bool = False) -> dict
     safe_id = "".join(
         char if char.isalnum() or char in "._-" else "-" for char in source_id
     ).strip("-") or "ll"
-    ll["id"] = f"{'symphony' if workitem else 'll'}-{safe_id}"
+    ll["id"] = f"ll-{safe_id}"
     ll["project"] = {
-        "abbr": text(payload.get("project_abbr")) or (
-            "symphony" if workitem else "project"),
+        "abbr": text(payload.get("project_abbr")) or "project",
         "root": text(payload.get("project_root")) or str(Path.cwd()),
         "gitlab_flow": text(payload.get("gitlab_flow")) or "unknown",
     }
@@ -97,7 +90,7 @@ def compile_contract(payload: dict[str, Any], *, workitem: bool = False) -> dict
     scope = mapping(ff.get("scope"))
     include = unique(string_list(scope.get("include")))
     exclude = unique(string_list(scope.get("exclude")))
-    if not workitem and not include:
+    if not include:
         raise ValueError("ff.scope.include requires at least one item")
     ll["target"]["outcome"] = goal
     ll["target"]["required_artifacts"] = include or ["implementation evidence"]
@@ -210,10 +203,4 @@ def compile_contract(payload: dict[str, Any], *, workitem: bool = False) -> dict
                        separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
-    if workitem:
-        contract["workitem_binding"] = {
-            "id": source_id,
-            "title": text(payload.get("title")),
-            "root_goal_sha256": hashlib.sha256(goal.encode("utf-8")).hexdigest(),
-        }
     return contract

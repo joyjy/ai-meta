@@ -8,9 +8,12 @@
 
 | 阶段 | 组件 | 职责 |
 | --- | --- | --- |
-| UserPromptSubmit | `hooks/route-context-user-prompt.js`、`scripts/route_context_resolve.py` | 将项目路径与工具路由解析为 additionalContext；规则来自 `route-context.json` |
+| UserPromptSubmit | `hooks/route-context-user-prompt.js`、`scripts/route_context_resolve.py` | 将项目路径与工具路由解析为 additionalContext（Codex / Claude Code）；规则来自 `route-context.json` |
+| PreInvocation | `hooks/route-context-antigravity.js`、`scripts/route_context_resolve.py` | 在 Antigravity 每轮首次模型调用（`invocationNum === 0`）前注入同一 `<route-context>` systemMessage，避免同轮多步工具调用重复注入 |
 
-Claude Code 不安装本插件。`~/.claude/settings.json` 的 UserPromptSubmit hook 用 node 直接运行本 checkout 的 `hooks/route-context-user-prompt.js`，复用同一解析器。仓库内修改无需重装，新会话即可生效。
+Claude Code 与 Antigravity 不安装本插件。`~/.claude/settings.json` 的 UserPromptSubmit hook 直接运行本 checkout 的 `hooks/route-context-user-prompt.js`（SessionStart、Stop、StopFailure 上另有后台 hook 运行 `hooks/session-inbox-wake.js`，等待 RS 会话信箱；StopFailure 的 `server_error` 上运行 `hooks/session-resume-after-drop.js`，断线后经 `worknet claude-exit` 确认出口再自动续跑），`~/.gemini/config/hooks.json` 的 PreInvocation hook 直接运行本 checkout 的 `hooks/route-context-antigravity.js`，三端复用同一解析器。仓库内修改无需重装，新会话即可生效。
+
+两端的会话信箱共用 `hooks/wake-guard.js` 防止会话互相唤醒不停：自用户上次在该会话输入以来，其他会话的消息已经自动开启 5 轮（Run 结果不计）时，第 5 轮照常送达并告知暂停，之后不再自动唤醒，消息留在 RS 信箱，等用户在该会话输入后再送达。Claude 按会话记录里最近一条 `turnOrigin=human` 判断用户输入；Antigravity 把以 RS 门铃句开头的 `lastUserInput` 视为自动轮次，其余视为用户输入。
 
 套件不会创建业务任务、联网查询 MR、发送评论或改写会话文件。
 

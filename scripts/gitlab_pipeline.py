@@ -10,21 +10,31 @@ from urllib.parse import quote, urlparse
 
 
 class PipelineReader:
-    def __init__(self, deadline: float):
+    def __init__(self, deadline: float, retry_interval: float | None = None):
         self.deadline = deadline
         self.hostname = ""
+        self.retry_interval = retry_interval
 
     def request(self, cmd: list[str]):
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("pipeline query deadline exceeded")
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=remaining)
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError("GitLab request exceeded pipeline query deadline") from exc
-        if proc.returncode:
-            raise RuntimeError(f"GitLab read failed (exit {proc.returncode}): {proc.stderr.strip()}")
-        return proc.stdout
+        for attempt in range(3):
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("pipeline query deadline exceeded")
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=remaining)
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("GitLab request exceeded pipeline query deadline") from exc
+            if not proc.returncode:
+                return proc.stdout
+            error = proc.stderr.strip()
+            transient = re.search(
+                r"TLS handshake timeout|i/o timeout|connection reset by peer|"
+                r"temporary failure in name resolution|HTTP\s+5\d\d\b", error, re.IGNORECASE
+            )
+            if self.retry_interval is None or not transient or attempt == 2:
+                raise RuntimeError(f"GitLab read failed (exit {proc.returncode}): {error}")
+            print(f"transient GitLab read failure; retry {attempt + 1}/2", file=sys.stderr)
+            time.sleep(min(self.retry_interval, max(0, self.deadline - time.monotonic())))
 
     def command(self, cmd: list[str]):
         return json.loads(self.request(cmd))
@@ -44,7 +54,7 @@ class PipelineReader:
 def execute(args) -> int:
     waiting = args.command == "wait"
     timeout = args.timeout if waiting else 60
-    reader = PipelineReader(time.monotonic() + timeout)
+    reader = PipelineReader(time.monotonic() + timeout, args.interval if waiting else None)
     selection = {"repo": args.repo, "mr": args.mr, "sha": args.sha, "pipeline_id": args.pipeline_id}
     result = {"schemaVersion": "GitLabPipelineResult@1", "selection": selection,
               "complete": False, "outcome": "error"}
@@ -108,12 +118,16 @@ def execute(args) -> int:
                     return emit(result, 4)
             if status in {"success", "failed", "canceled", "skipped", "manual"} or not waiting:
                 if args.with_job_details or waiting:
-                    jobs = reader.api(endpoint + "/jobs?per_page=100", paginate=True)
-                    result["jobs"] = [{k: job.get(k) for k in ("id", "name", "stage", "status", "allow_failure", "web_url")} for job in jobs]
+                    result["jobs"] = job_summaries(reader, endpoint)
                 result.update(outcome=status, complete=status in {"success", "failed", "canceled", "skipped"})
                 return emit(result, 0 if not waiting or status == "success" else 3)
             if status not in {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}:
                 raise RuntimeError(f"unknown pipeline status: {status}")
+            if getattr(args, "fail_fast", False):
+                jobs = job_summaries(reader, endpoint)
+                if any(job["status"] == "failed" and not job["allow_failure"] for job in jobs):
+                    result.update(jobs=jobs, outcome="job_failed", complete=False)
+                    return emit(result, 3)
             if status != last_status:
                 print(f"pipeline {pipeline_id}: {status}", file=sys.stderr)
                 last_status = status
@@ -127,6 +141,11 @@ def execute(args) -> int:
     except (RuntimeError, ValueError, KeyError, TypeError, OSError) as exc:
         result.update(outcome="error", error=str(exc))
         return emit(result, 1)
+
+
+def job_summaries(reader: PipelineReader, endpoint: str) -> list[dict]:
+    jobs = reader.api(endpoint + "/jobs?per_page=100", paginate=True)
+    return [{k: job.get(k) for k in ("id", "name", "stage", "status", "allow_failure", "web_url")} for job in jobs]
 
 
 def emit(result, code):

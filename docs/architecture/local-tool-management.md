@@ -21,7 +21,7 @@
 
 源码和安装逻辑保存在 owner 仓库。ai-meta 自有工具使用 `install.sh` 发布入口。独立工具使用自己的安装入口，ai-meta 只登记关系。
 
-安装不隐含启用 hook、修改网络或启动后台任务。需要激活时，使用已有配置入口并核对实际加载。自有 CLI 沿用 [CLI 工程约定](../../skills/coding-conventions/templates/cli/AGENTS.md)，复用现有输出、退出码和调用统计。
+安装不隐含启用 hook、修改网络或启动后台任务。需要激活时，使用已有配置入口并核对实际加载。自有 CLI 沿用团队约定 `cli.md`（位置见 [coding-conventions](../../skills/coding-conventions/SKILL.md)「团队约定」），复用现有输出、退出码和调用统计。
 
 代码提交、入口安装、宿主加载和运行验收分别报告。本机软链安装不表示发行副本已更新。需要发行时走 owner 已有渠道，Git 和远端动作沿用现有授权边界。
 

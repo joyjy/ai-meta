@@ -30,7 +30,7 @@ class FormatterHookTest(unittest.TestCase):
                 git('-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Hook Test',
                     '-c', 'user.email=hook@example.invalid', 'commit', '-qm', 'baseline')
                 hook = repo / '.git/hooks/pre-commit'
-                partial = ROOT / 'skills/coding-conventions/templates' / language / 'pre-commit-hook.partial'
+                partial = ROOT / 'skills/coding-conventions/hooks' / language / 'pre-commit-hook.partial'
                 hook.write_text('#!/bin/sh\nset -e\n' + partial.read_text())
                 hook.chmod(0o755)
 

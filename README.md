@@ -44,7 +44,7 @@ ai-meta 不只管理启动 prompt，也维护 agent 完成一段工作的完整�
 
 ### 3. 可恢复执行，而不是依赖聊天记录碰运气
 
-`save-context` / `load-context` 保存的是最小恢复索引，而不是会不断膨胀的会话摘要。`loop-ledger` 把目标、范围、完成条件和约束固定在同一文件的前块，普通目标轮只读这一小块；checkpoint、证据、反馈和退出状态以事件追加在后块，只有恢复、人工 gate、状态转换和 final audit 才按需读取。这样同一任务既能被当前 session、WorkItem 或 handoff 明确绑定和续接，又不会让每轮输入随执行历史增长。
+`save-context` / `load-context` 保存的是最小恢复索引，而不是会不断膨胀的会话摘要。`loop-ledger` 把目标、范围、完成条件和约束固定在同一文件的前块，普通目标轮只读这一小块；checkpoint、证据、反馈和退出状态以事件追加在后块，只有恢复、人工 gate、状态转换和 final audit 才按需读取。这样同一任务既能被当前 session 或 handoff 明确绑定和续接，又不会让每轮输入随执行历史增长。
 
 这套分层把不同信息送回各自的 source of truth：
 
@@ -58,9 +58,7 @@ ai-meta 不只管理启动 prompt，也维护 agent 完成一段工作的完整�
 
 ### 4. 工程偏好可以声明、复用和同步
 
-`coding-conventions` 把个人工程偏好从临场 prompt 变成项目可声明的模板。项目可以按技术栈
-选择 `general`、`testing`、`python`、`java-gradle`、`cli`、`frontend`、`git` 等模板，
-再通过同步脚本注入 `AGENTS.md` 的受控区域。
+`coding-conventions` 把工程约定从临场 prompt 变成项目可声明的规则。约定正文放在团队仓 `example-org/dev/code-conventions`，项目按技术栈选择 `general`、`testing`、`python`、`java-gradle`、`cli`、`frontend`、`git` 等约定，用团队仓的脚本在 `AGENTS.md` 写入固定提交的链接块。个人 skill 负责路由、pattern 和个人偏好。
 
 它解决的是：让 agent 每次进入项目都读到同一套工程约定，同时不把个人本机路径和私有
 习惯硬塞进团队仓库。
@@ -113,7 +111,6 @@ repo 存放可版本管理、可复盘、可迁移的内容：
 
 - access token、OAuth refresh token 和私有 MCP 运行配置。
 - `~/.ai/contexts/` 下的恢复快照。
-- `~/.ai/work-items/` 下的本地 work-item 交换文件。
 - `~/.codex` 下的 plugin 安装缓存、启用状态和 hook trust。
 - 客户端私有配置、工具缓存和生成态文件。
 

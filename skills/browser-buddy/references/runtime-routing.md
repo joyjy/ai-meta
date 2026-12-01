@@ -4,12 +4,18 @@ Use this reference when selecting or handing off an executor for a browser-buddy
 
 ## Route Selection
 
-- Existing login state or a user-owned Chrome page: use Kimi WebBridge by default.
+Route by what the task needs from the browser. Each route names a CLI or extension that works from any client; MCP tools for the same runtime are interchangeable with its CLI when the client has them mounted.
+
+- Existing login state or a user-owned Chrome page, including Draft Fill, Live Copilot, and Distill CLI capture on the user's tab: use Kimi WebBridge. Its `network` capture is the default for observing a demonstrated action on that tab.
 - Public content that does not need the user's session: use web fetch or HTTP.
 - A supported product connector or CLI: use that owner entry and reserve the browser for the residual UI step.
+- A repeatable or token-sensitive scripted flow that does not need the user's session: use a named `playwright-cli` session in its own profile. To turn a demonstrated flow in that session into Playwright code, use its recording commands. Deterministic project regression stays in the project's Playwright suite. Do not expect these profiles to share the user's login.
+- Diagnosing page behavior (console, network detail, performance trace, memory, accessibility, cookies) in a browser the agent owns: use Chrome DevTools, as MCP tools or the `chrome-devtools` CLI. It launches its own Chrome profile and cannot see the user's tabs. Start the CLI only with the privacy flags in `~/.ai/tool-routes.md` (浏览器调试), and stop the CLI daemon the task started when done.
+- Attaching `playwright-cli` or Chrome DevTools to the user's own Chrome (CDP endpoint or auto-connect) exposes the whole logged-in session. Use it only when the user explicitly asks for that scope; the attached tool becomes that tab's writer under single-writer handoff.
 - Visual-only state, canvas, a cross-origin frame that cannot be opened directly, or a task where the user must see and steer the exact page: use CUA after WebBridge stops issuing commands to that tab.
-- Deterministic project regression or an isolated debugging profile: use project Playwright or `playwright-cli`; do not expect the isolated `--user-data-dir` profile to share the user's login.
 - Jev is eligible only for a task-owned tab, common DOM/ARIA controls, a reversible micro-goal expected to take at most five atomic actions, and no login, upload, authorization, final submission, canvas, cross-origin frame, popup, or multi-tab reasoning.
+
+In any runtime that reaches the user's session, storage-state export, cookie or storage listing, and raw request headers stay inside the session-secret boundary: never print, persist, or reuse them as a new authentication mechanism.
 
 Do not switch executors merely because the first call failed. First classify the failure as daemon unavailable, extension unavailable, stale target, unsupported page primitive, synthetic input ignored, or uncertain mutation outcome.
 
@@ -38,7 +44,7 @@ Do not switch executors merely because the first call failed. First classify the
 
 ## Single-Writer Handoff
 
-- One tab has one mutating owner at a time: WebBridge, CUA, Playwright, or Jev.
+- One tab has one mutating owner at a time: WebBridge, CUA, Playwright, Chrome DevTools, or Jev.
 - Before handoff, stop issuing commands from the outgoing executor and preserve the current URL plus the last verified page state. Do not pass its session ID, target ID, selector, or element reference to the next executor.
 - The incoming executor rediscovers and verifies the exact tab. Chrome, daemon, extension, or tool restart invalidates every previously recorded session and target identity.
 - One bounded rediscovery is allowed after a stale-target error. A second loss of identity ends that route for the task; switch only when another executor can bind the exact target safely.

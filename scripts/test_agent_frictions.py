@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
-import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -100,128 +101,114 @@ class AgentFrictionsTest(unittest.TestCase):
                                  "thread-1.json").read_text(encoding="utf-8"))
             self.assertEqual(9, cursor["last_line"])
 
-    def test_record_occurrence_is_idempotent_and_counts_distinct_sources(self) -> None:
+    def run_cli(self, root: Path, *args: str, env: dict[str, str] | None = None) -> dict:
+        command = ["python3", str(MODULE_PATH), "--root", str(root), *args]
+        clean = {key: value for key, value in os.environ.items()
+                 if key not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID")}
+        result = subprocess.run(command, capture_output=True, text=True,
+                                env={**clean, "AI_META_USAGE_DIR": str(root / "usage"), **(env or {})})
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        return json.loads(result.stdout)
+
+    def write_settlement(self, root: Path, name: str, thread_id: str,
+                         durable_ref: str = "agent-frictions:example.signature",
+                         project: str = "/workspace/project") -> Path:
+        settlement = root / f"{name}.json"
+        settlement.write_text(json.dumps({
+            "schema": "save-context.audit-settlement.v1",
+            "audit_id": name,
+            "status": "settled",
+            "items": [{"lane": "execution_friction", "audit_id": "candidate-a", "disposition": "promoted",
+                       "destination": "global_friction", "signature": "example.signature",
+                       "durable_ref": durable_ref}],
+            "occurrence": {"kind": "codex_thread_project",
+                           "key": agent_frictions.codex_thread_project_occurrence_key(thread_id, project),
+                           "thread_id": thread_id, "project_cwd": project},
+        }), encoding="utf-8")
+        return settlement
+
+    def test_register_counts_each_session_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            inbox = root / "agent-frictions.md"
-            inbox.write_text(
-                "# Agent Frictions\n\n## Open\n\n"
-                "### 2026-09-04 Example\n"
-                "- Signature：example.signature\n"
-                "- 障碍：example\n"
-                "- 状态：open\n\n"
-                "## Closed\n",
-                encoding="utf-8",
-            )
+            fields = ["--signature", "example.signature", "--title", "Example", "--scene", "s",
+                      "--obstacle", "o。more", "--fallback", "f", "--impact", "i", "--fix", "x",
+                      "--project", "/workspace/project"]
+            claude = {"CLAUDE_CODE_SESSION_ID": "claude-1"}
+            self.assertEqual(1, self.run_cli(root, "add", *fields, env=claude)["occurrence_count"])
+            with self.assertRaisesRegex(AssertionError, "exists"):
+                self.run_cli(root, "add", *fields, env=claude)
+            hit = ["hit", "--signature", "example.signature", "--project", "/workspace/project"]
+            self.assertFalse(self.run_cli(root, *hit, env=claude)["updated"])
+            with self.assertRaisesRegex(AssertionError, "several session ids"):
+                self.run_cli(root, *hit, env={**claude, "CODEX_THREAD_ID": "thread-1"})
+            self.assertTrue(self.run_cli(root, *hit, env={"ANTIGRAVITY_CONVERSATION_ID": "agy-1"})["updated"])
 
-            def write_settlement(name: str, thread_id: str) -> Path:
-                settlement = root / f"{name}.json"
-                identity = json.dumps(
-                    {
-                        "project_cwd": "/workspace/project",
-                        "thread_id": thread_id,
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
-                occurrence_key = (
-                    "codex-thread-project:"
-                    + hashlib.sha256(identity.encode()).hexdigest()
-                )
-                settlement.write_text(
-                    json.dumps({
-                        "schema": "save-context.audit-settlement.v1",
-                        "audit_id": name,
-                        "status": "settled",
-                        "items": [
-                            {
-                                "lane": "execution_friction",
-                                "audit_id": "candidate-a",
-                                "disposition": "promoted",
-                                "destination": "global_friction",
-                                "signature": "example.signature",
-                                "durable_ref": str(inbox) + "#examplesignature",
-                            },
-                        ],
-                        "occurrence": {
-                            "kind": "codex_thread_project",
-                            "key": occurrence_key,
-                            "thread_id": thread_id,
-                            "project_cwd": "/workspace/project",
-                        },
-                    }),
-                    encoding="utf-8",
-                )
-                return settlement
+            # An audit of a Codex session that already registered itself does not count twice.
+            self.run_cli(root, *hit, env={"CODEX_THREAD_ID": "thread-1"})
+            settled = self.write_settlement(root, "audit-1", "thread-1")
+            self.assertFalse(self.run_cli(root, "record-occurrence", "--settlement", str(settled),
+                                          "--signature", "example.signature")["updated"])
+            audited = self.run_cli(root, "record-occurrence", "--signature", "example.signature",
+                                   "--settlement", str(self.write_settlement(root, "audit-2", "thread-2")))
+            self.assertEqual(4, audited["occurrence_count"])
+            with self.assertRaisesRegex(AssertionError, "durable_ref"):
+                self.run_cli(root, "record-occurrence", "--signature", "example.signature", "--settlement",
+                             str(self.write_settlement(root, "audit-3", "thread-3", "/old/agent-frictions.md#x")))
 
-            first_settlement = write_settlement("audit-first", "thread-1")
-            with self.assertRaisesRegex(ValueError, "has no occurrence identity"):
-                agent_frictions.record_occurrence(
-                    inbox, first_settlement, "example.signature"
-                )
-            first = agent_frictions.record_occurrence(
-                inbox, first_settlement, "example.signature", initialize=True
-            )
-            repeated = agent_frictions.record_occurrence(
-                inbox, first_settlement, "example.signature", initialize=True
-            )
-            second = agent_frictions.record_occurrence(
-                inbox,
-                write_settlement("audit-second", "thread-2"),
-                "example.signature",
-            )
+            listed = self.run_cli(root, "list")["frictions"][0]
+            self.assertEqual((4, ["antigravity", "claude", "codex"], "o。"),
+                             (listed["occurrence_count"], listed["clients"], listed["summary"]))
+            with self.assertRaisesRegex(AssertionError, "freeze-reason"):
+                self.run_cli(root, "update", "--signature", "example.signature", "--status", "frozen")
+            self.run_cli(root, "update", "--signature", "example.signature", "--status", "frozen",
+                         "--freeze-reason", "client bug", "--revisit-trigger", "seen again")
+            with self.assertRaisesRegex(AssertionError, "is frozen"):
+                self.run_cli(root, *hit, env={"CODEX_THREAD_ID": "thread-9"})
+            self.assertEqual(0, self.run_cli(root, "list")["count"])
 
-            self.assertTrue(first["updated"])
-            self.assertFalse(repeated["updated"])
-            self.assertTrue(second["updated"])
-            self.assertEqual(2, second["occurrence_count"])
+    def test_subdirectory_registration_and_audit_name_one_project(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "sub").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            fields = ["--signature", "example.signature", "--title", "Example", "--scene", "s", "--obstacle", "o",
+                      "--fallback", "f", "--impact", "i", "--fix", "x", "--project", str(repo / "sub")]
+            self.run_cli(root, "add", *fields, env={"CODEX_THREAD_ID": "thread-1"})
+            audited = self.run_cli(root, "record-occurrence", "--signature", "example.signature", "--settlement",
+                                   str(self.write_settlement(root, "audit-1", "thread-1", project=str(repo))))
+            self.assertEqual((False, 1), (audited["updated"], audited["occurrence_count"]))
 
-            first_write_ready = threading.Event()
-            release_first = threading.Event()
-            second_finished = threading.Event()
-            original_write = agent_frictions.atomic_write_text
+    def test_concurrent_hits_from_one_session_record_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent_frictions.add_entry(root, {"signature": "example.signature", "title": "t", "scene": "s",
+                                             "obstacle": "o", "fallback": "f", "impact": "i", "fix": "x"},
+                                      "/p", None, self.now)
+            first_write_ready, release_first = threading.Event(), threading.Event()
+            original_append = agent_frictions.append_occurrence
 
-            def paused_write(path: Path, content: str) -> None:
-                if '"thread_id":"thread-3"' in content and '"thread_id":"thread-4"' not in content:
+            def paused_append(path: Path, row: dict) -> None:
+                if not first_write_ready.is_set():
                     first_write_ready.set()
                     if not release_first.wait(5):
                         raise RuntimeError("concurrent writer fixture timed out")
-                original_write(path, content)
+                original_append(path, row)
 
-            third_input = write_settlement("audit-third", "thread-3")
-            fourth_input = write_settlement("audit-fourth", "thread-4")
-
-            def second_writer() -> dict:
-                try:
-                    return agent_frictions.record_occurrence(
-                        inbox, fourth_input, "example.signature"
-                    )
-                finally:
-                    second_finished.set()
-
-            with patch.object(agent_frictions, "atomic_write_text", paused_write):
+            hit = lambda: agent_frictions.record_hit(root, "example.signature", "codex", "thread-1", "/p",
+                                                     "self", self.now)
+            with patch.object(agent_frictions, "append_occurrence", paused_append):
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    third = pool.submit(agent_frictions.record_occurrence,
-                                        inbox, third_input, "example.signature")
-                    try:
-                        self.assertTrue(first_write_ready.wait(5))
-                        fourth = pool.submit(second_writer)
-                        self.assertFalse(second_finished.wait(0.2))
-                    finally:
-                        release_first.set()
-                    self.assertTrue(third.result(timeout=5)["updated"])
-                    self.assertTrue(fourth.result(timeout=5)["updated"])
-            content = inbox.read_text(encoding="utf-8")
-            self.assertEqual(4, content.count("- Occurrence："))
-            self.assertIn("- 复现：+3", content)
-
-            duplicate = next(line for line in content.splitlines()
-                             if line.startswith("- Occurrence："))
-            damaged = content.replace(duplicate, duplicate + "\n" + duplicate, 1)
-            inbox.write_text(damaged, encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "duplicate occurrence identities"):
-                agent_frictions.record_occurrence(inbox, fourth_input, "example.signature")
-            self.assertEqual(damaged, inbox.read_text(encoding="utf-8"))
+                    first = pool.submit(hit)
+                    self.assertTrue(first_write_ready.wait(5))
+                    second = pool.submit(hit)
+                    with self.assertRaises(FutureTimeout):  # the second writer waits on the lock
+                        second.result(timeout=0.5)
+                    release_first.set()
+                    results = sorted(item.result(timeout=5)["updated"] for item in (first, second))
+            self.assertEqual([False, True], results)
+            self.assertEqual(1, len(agent_frictions.load_store(root)[1]))
 
     def test_checkpoint_claim_and_owner_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

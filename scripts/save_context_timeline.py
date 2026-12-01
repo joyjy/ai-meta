@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from datetime import date as Date, datetime, time as Time
+import hashlib
 import io
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable, Iterator, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -28,6 +30,10 @@ from save_context_recover import (default_codex_home, iter_rollout_events,  # no
 CLI = "save-context-timeline"
 COMMANDS = ["codex", "claude", "sessions", "usage"]
 SESSIONS_SCHEMA = "save-context-timeline.sessions.v1"
+CACHE_SCHEMA = "save-context-timeline.cache.v1"
+# Parsing rules live in these files; editing either invalidates every cached transcript.
+CACHE_SOURCES = (Path(__file__).resolve(),
+                 Path(__file__).resolve().with_name("save_context_recover.py"))
 
 LOAD_CONTEXT_COMMAND_RE = re.compile(
     r"^(?:/load-context|\$load-context|\[\$load-context\]\([^)]+\))"
@@ -409,6 +415,82 @@ def claude_session_facts(path: Path) -> dict[str, Any]:
             "route_events": routes}
 
 
+def content_class(text: str) -> str:
+    """Reduce a user message to a stand-in that the control-only and injected checks classify the same way.
+
+    The sessions cache keeps only this stand-in, so prompt text never lands in the cache.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    if LOAD_CONTEXT_COMMAND_RE.fullmatch(stripped):
+        return "/load-context"
+    if stripped.startswith(CLIENT_CONTEXT_PREFIXES):
+        return CLIENT_CONTEXT_PREFIXES[0]
+    if stripped.startswith(AUTOMATED_PREFIXES):
+        return AUTOMATED_PREFIXES[0]
+    return "user"
+
+
+def session_facts(client: str, path: Path) -> dict[str, Any] | None:
+    """Parse one transcript into the cacheable facts the sessions range needs; None means skipped."""
+    facts = (codex_session_facts(path) if client == "codex"
+             else claude_session_facts(path))
+    if facts is None:
+        return None
+    facts["candidates"] = [{
+        "dedupe_key": candidate["dedupe_key"],
+        "timestamp": candidate["timestamp"].isoformat(),
+        "line_number": candidate["line_number"],
+        "content": content_class(candidate["content"]),
+    } for candidate in facts["candidates"]]
+    return facts
+
+
+class TranscriptCache:
+    """Per-transcript facts keyed by path; a size, mtime or parser change forces a re-read."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.fingerprint = hashlib.sha256(
+            b"".join(source.read_bytes() for source in CACHE_SOURCES)).hexdigest()
+        self.files: dict[str, dict[str, Any]] = {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if (isinstance(data, dict) and data.get("schema") == CACHE_SCHEMA
+                and data.get("fingerprint") == self.fingerprint
+                and isinstance(data.get("files"), dict)):
+            self.files = data["files"]
+
+    def lookup(self, path: Path, stat: os.stat_result) -> tuple[bool, dict[str, Any] | None]:
+        entry = self.files.get(str(path))
+        if (isinstance(entry, dict) and entry.get("size") == stat.st_size
+                and entry.get("mtime_ns") == stat.st_mtime_ns):
+            return True, entry.get("facts")
+        return False, None
+
+    def store(self, path: Path, stat: os.stat_result, facts: dict[str, Any] | None) -> None:
+        self.files[str(path)] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+                                 "facts": facts}
+
+    def save(self) -> None:
+        """Atomically rewrite the cache, dropping entries whose transcript no longer exists."""
+        files = {name: entry for name, entry in self.files.items() if os.path.exists(name)}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
+                                         delete=False) as stream:
+            json.dump({"schema": CACHE_SCHEMA, "fingerprint": self.fingerprint,
+                       "files": files}, stream, ensure_ascii=False)
+        os.replace(stream.name, self.path)
+
+
+def cache_path() -> Path:
+    root = Path(os.environ.get("AI_META_CACHE_DIR", Path.home() / ".cache" / "ai-meta"))
+    return root.expanduser() / CLI / "sessions.json"
+
+
 def session_files(codex_home: Path, claude_projects: Path,
                   since: float) -> list[tuple[str, Path]]:
     """List transcripts modified at or after `since`; older files cannot hold the range."""
@@ -428,11 +510,19 @@ def collect_sessions(start: Date, end: Date, codex_home: Path,
     since = datetime.combine(start, Time(), timezone).timestamp()
     merged: dict[tuple[str, str], dict[str, Any]] = {}
     skipped_count = 0
+    cache = TranscriptCache(cache_path())
     for client, path in session_files(codex_home, claude_projects, since):
         try:
-            facts = (codex_session_facts(path) if client == "codex"
-                     else claude_session_facts(path))
-        except (OSError, TimelineError):
+            # Stat before reading: a transcript that grows mid-read keeps a stale key and is re-read next run.
+            stat = path.stat()
+            hit, facts = cache.lookup(path, stat)
+            if not hit:
+                try:
+                    facts = session_facts(client, path)
+                except TimelineError:
+                    facts = None
+                cache.store(path, stat, facts)
+        except OSError:
             facts = None
         if facts is None:
             skipped_count += 1
@@ -443,8 +533,14 @@ def collect_sessions(start: Date, end: Date, codex_home: Path,
             "cwd": facts["cwd"], "paths": [], "candidates": [],
             "route_events": []})
         session["paths"].append(str(path))
-        session["candidates"].extend(facts["candidates"])
+        session["candidates"].extend(
+            {**candidate, "timestamp": datetime.fromisoformat(candidate["timestamp"])}
+            for candidate in facts["candidates"])
         session["route_events"].extend(facts["route_events"])
+    try:
+        cache.save()
+    except OSError:
+        pass  # The cache only saves re-reading; failing to write it must not fail the range.
 
     sessions: list[dict[str, Any]] = []
     for session in merged.values():

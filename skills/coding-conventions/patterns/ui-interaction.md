@@ -10,7 +10,7 @@ tags: [frontend, form]
 
 人类开始操作 UI 后，系统应持续让他感知“操作是否被接受、正在发生什么、结果是什么、还能做什么”。后台同步可以继续获取新数据，但不能悄悄覆盖提交反馈、提前移除 Undo、重置输入、移动当前焦点，或让较旧响应回写成新的页面状态。
 
-本 pattern 按实际并发风险选择机制。提交回调、状态来源与领域边界的基本约束由 frontend 模板维护；这里负责多阶段交互、重试与后台更新的协调。Debounce、throttle、single-flight、idempotency 和 polling 分别解决不同问题，不能互相替代。
+本 pattern 按实际并发风险选择机制。提交回调、状态来源与领域边界的基本约束由团队约定 `frontend.md` 维护；这里负责多阶段交互、重试与后台更新的协调。Debounce、throttle、single-flight、idempotency 和 polling 分别解决不同问题，不能互相替代。
 
 ## Context
 

@@ -74,7 +74,9 @@ function run(rawInput) {
     return {};
   }
 
-  const prompt = data.prompt || '';
+  // Background task summaries describe tool results, not a new routing request.
+  // Keep any user request outside the notification available to the resolver.
+  const prompt = (data.prompt || '').replace(/<task-notification>[\s\S]*?<\/task-notification>/g, '');
   if (!prompt.trim()) {
     return {};
   }

@@ -42,15 +42,17 @@ ai-meta/
 
 - `README.md`：面向人的项目入口；不拥有 agent 执行规则或 durable architecture。
 - `index.md`：个人项目状态、Next 和 Backlog；不进入公开源码快照时仍是本机项目事实源。
-- `instructions.md` 与 `AGENTS.md`：跨客户端全局执行边界和本 repo 维护规则。
+- `instructions.md` 与 `AGENTS.md`：跨客户端全局执行边界和本 repo 维护规则。`instructions.codex.md`：只对 Codex 有效的补充规则，由 `scripts/sync_codex_instructions.py`（薄入口 `scripts/sync-codex-instructions`，`install.sh` 运行并发布到 `~/.ai/scripts/`）写进 `~/.codex/config.toml` 的 `developer_instructions` 受管块。`instructions.antigravity.md`：只对 Antigravity 有效的补充规则，由 `install.sh` 经 `~/.ai/` 软链到 `~/.gemini/GEMINI.md`。`rules/claude/`：只对 Claude Code 有效的用户级规则，由 `install.sh` 经 `~/.ai/rules/claude/` 整目录软链为 `~/.claude/rules/`。
 - `tool-routes.md`：任务意图到稳定工具入口的事实源。
 - `docs/project-map.md`：个人 AI 系统模块、工作域和 context abbr 的归属。
-- `~/.ai/agent-frictions.md`：本机可行动摩擦 inbox，不进入 Git；`agent-frictions-archive.md`：已结算历史。
+- `~/.ai/frictions/frictions.jsonl` 与 `occurrences.jsonl`：本机摩擦登记，不进入 Git，只经 `agent-frictions` 读写。`agent-frictions-archive.md`：2026-11-24 迁移前的已结算历史；迁移后解决的摩擦留在 `frictions.jsonl`，状态为 `resolved` / `ignored`。`agent-frictions.md`（gitignored，`~/.ai/agent-frictions.md` 软链到它）只剩迁移说明。
 - `scripts/skill_verification.py`：skill 改动验证账本的 schema、fingerprint、过期检测、事件写入和 verdict 计算；`scripts/skill-verification` 是薄入口。
 - `scripts/daily_review_collect.py`：`automations/daily-review.md` 的确定性事实包。内容包括 5 类：Codex 与 Claude Code 会话及逐轮模型与强度、自动化配置、待结算 receipt、open 验证记录、收尾必做事项缺口。`scripts/daily-review-collect` 是薄入口。Codex 定时任务 `~/.codex/automations/automation/automation.toml` 只保留调度和指向该规则文件的入口。
 - `scripts/rule_eval.py`：用冻结场景盲测规则文本或模型配置的新旧版本，经 Rollerskate DAG Run 执行并按预定答案判定；spec 格式与判定规则见 [rule-eval runbook](../runbook/rule-eval.md)，`scripts/rule-eval` 是薄入口。
+- `scripts/session_corrections.py`：从 Codex、Claude Code、Antigravity 的本地会话记录中按规则找出用户纠正或催促过的会话，只读用户消息、不调用 agent；`dispatch` 把还没有审计回执、也没自己登记过摩擦的 Codex 纠正会话交给 `save-context-audit-rs dispatch`；会话起点在项目外（例如多个项目的父目录）时，改用 route 对应项目的目录作为审计 cwd。每次有上限，带 `--dry-run`；`scripts/test_session_corrections.py` 是 dry-run smoke。`scripts/session-corrections` 是薄入口，不发布到 `~/.ai/scripts`。
 - `scripts/claude_session_title.py`：save-context 在 Claude Code 中写入当前会话标题（追加客户端 `custom-title` 记录，属内部格式）；`scripts/claude-session-title` 是薄入口。其中按 `CLAUDE_CODE_SESSION_ID` 定位会话日志的函数也供 `save_context_timeline.py` 复用。
-- `scripts/save_context_timeline.py`：save-context timeline 时间段的确定性来源，读取 Codex rollout 或 Claude Code 会话日志中的用户消息时间；`--from/--to` 输出日期范围内全部用户会话的消息时间点、cwd 与 load-context / save-context 路由证据（`save-context-timeline.sessions.v1`），供 GTD 工时推断消费，本脚本不做时长推断；`scripts/save-context-timeline` 是薄入口。
+- `scripts/antigravity_session_title.py`：save-context 在 Antigravity 中写入当前会话标题（按 `ANTIGRAVITY_CONVERSATION_ID` 与 `ANTIGRAVITY_APP_DATA_DIR` 原子更新 `annotations/<id>.pbtxt`，属内部格式，客户端同步到 `conversation_summaries.db`）；`scripts/antigravity-session-title` 是薄入口。
+- `scripts/save_context_timeline.py`：save-context timeline 时间段的确定性来源，读取 Codex rollout 或 Claude Code 会话日志中的用户消息时间；`--from/--to` 输出日期范围内全部用户会话的消息时间点、cwd 与 load-context / save-context 路由证据（`save-context-timeline.sessions.v1`），供 GTD 工时推断消费，本脚本不做时长推断；`--from` 按会话日志缓存解析结果，缓存位于 `~/.cache/ai-meta/save-context-timeline/sessions.json`（可用 `AI_META_CACHE_DIR` 覆盖），文件大小、修改时间或解析脚本变化时重读，缓存不保存消息正文；`scripts/save-context-timeline` 是薄入口。
 - `scripts/load_context.py`：load-context 的只读 route 投影（`load-context.projection.v1`），解析 context.v3 并检查选中段落中临时路径是否存在；省略 route 时通过 `gtd project resolve` 绑定项目；`scripts/load-context` 是薄入口。
 - `scripts/gitlab-ci` 持有 CI 命令分发，`scripts/gitlab_pipeline.py` 持有流水线定位与有界等待。`scripts/gitlab-mr` 持有 MR 读写保护。`scripts/gitlab-project-lint` 持有项目配置检查和可选存量分支命名扫描。接口契约归 `scripts/gitlab/README.md`。
 - `scripts/cli_usage.py`：ai-meta 自有 CLI 共用的本地 usage 记录与汇总，日志位于 `~/.ai/usage/`。
@@ -59,13 +61,14 @@ ai-meta/
 - `scripts/docker_test_sweep.py`：Docker 测试产物盘点判定（`docker-test-sweep.list.v1`）、核验后删除与 prune 报告（`docker-test-sweep.prune.v1`），判定语义由 `tool-routes.md`「Docker 测试产物清理」持有；`scripts/docker-test-sweep` 是薄入口。
 - `scripts/save_context_audit_rs.py`：save-context 审计的派发、回读、结算与清理编排；`save_context_audit_archive.py` 拥有归档白名单、打包、完整性校验及 Run 归档状态查询，`save_context_audit_io.py` 提供两者共用的进程调用、JSON 解析和原子写入。
 - `changelog.md`：已完成项目历史。
-- `route-context.json`：context 套件输入侧的可版本管理路由配置；`plugins/route-context/` 保留既存插件身份，包装输入路由和普通任务行动承诺 Stop 检查；Claude Code 不安装插件，由 `~/.claude/settings.json` 直接运行其中的 `hooks/route-context-user-prompt.js`。
-- `scripts/claude-statusline`：Claude Code status line 渲染；`~/.claude/settings.json` 只保存指向 `~/.ai/scripts/claude-statusline` 的本机引用。
+- `route-context.json`：context 套件输入侧的可版本管理路由配置；`plugins/route-context/` 保留既存插件身份，包装输入路由和普通任务行动承诺 Stop 检查；Claude Code 与 Antigravity 不安装插件，分别由 `~/.claude/settings.json` 直接运行 `hooks/route-context-user-prompt.js`、`~/.gemini/config/hooks.json` 直接运行 `hooks/route-context-antigravity.js`。`hooks/agent-inbox.js` 认领其他会话留给本会话的消息并渲染：RS chat 会话信箱经 `rs-inbox claim`，cmux 信箱按 id 认领（`agent inbox --surface` 也会列出本 surface 发出的消息，先按收件方过滤）；Antigravity 适配器在每次模型调用前注入。`hooks/session-inbox-wake.js` 是 Claude Code 的后台唤醒 hook，由 `~/.claude/settings.json` 在 SessionStart、Stop、StopFailure 上运行，经 `rs-inbox wait` 等待本会话的 RS 信箱，收到后以退出码 2 唤醒 Claude；同一会话只保留最新的等待进程，等待按 60 秒分段，启动它的 Claude 进程退出后即停止，不替已结束的会话认领消息。`hooks/wake-guard.js` 由上述两个信箱入口共用：自用户上次在该会话输入以来，其他会话的消息已自动开启 5 轮时暂停自动唤醒，消息留在 RS 信箱等用户输入。`hooks/session-resume-after-drop.js` 由 StopFailure 的 `server_error` 触发：上一轮因电脑睡眠或断网中断时，等到 `worknet claude-exit` 确认虚拟网卡承载 Claude 且出口是本机登记的 IP（首次检查在 20 秒后；`unavailable` 时每 30 秒重试，最多 9 分钟），再以退出码 2 唤醒会话继续；出口不符、未登记、网络未恢复、10 分钟内再次中断或用户已输入新消息时不续跑。测试在 `scripts/test_route_context_hook.py`。
+- `scripts/statusline`：Claude Code 与 Antigravity CLI 共用的 status line 渲染，参数为 `claude` 或 `antigravity`。每次刷新只调用一次 jq 和一次 git；字段缺失或不是数字时隐藏该段，始终以 0 退出。7d 段显示距重置天数和每天可用比例；存在 `~/Library/Application Support/agent-pulse/beacon/` 时用 shell 内建命令加一次 `mv` 原子缓存周额度到 `<client>-quota.json`（`beacon.<client>-quota.v1`），值不变时一分钟内不重写，供 agent-pulse 读取。
+- `scripts/claude-statusline`、`scripts/antigravity-statusline`：两端的 status line 入口，只 exec 同目录（`~/.ai/scripts/`）的 `statusline`。`~/.claude/settings.json` 和 `~/.gemini/antigravity-cli/settings.json` 只保存指向这两个入口的本机引用。
 - `plugins/route-context/hooks/codex-response-style.js` 与同目录规则正文、配置模板：Codex 用户级模型表达 hook；精确匹配 `gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`，安装与真实验收见 [runbook](../runbook/codex-response-style.md)。
 - `scripts/claude-notify`：Claude Code Notification hook 适配，把 `idle_prompt` / `permission_prompt` 转为 `larkbot notify send`；投递由 larkbot 负责，`~/.claude/settings.json` 只保存指向 `~/.ai/scripts/claude-notify` 的本机引用。
 - `install.sh`：ai-meta source 与已登记 owner-repo skill 到 `~/.ai`、`~/.agents/skills` 和各客户端最后一跳的发布关系。
 - `.ai-meta-repo-role.json` 与 `scripts/private-release`：checkout source identity、私有发行生成和脱敏校验入口。
-- `sync-conventions.sh`：coding-conventions 模板到个人工程入口的受控同步关系。
+- `sync-conventions.sh`：把 coding-conventions 的默认个人偏好同步到个人父级 `~/Documents/projects/AGENTS.md` 的 `preferences` 受控块。团队约定正文归 `example-org/dev/code-conventions`，不由本仓同步。
 
 - `docs/reference/evidence-classification.md`：跨场景证据分类及表达边界。工程交付和评审入口引用同一正文。
 - `docs/reference/release-version-check.md`：工程交付和评审共用的版本检查规则。
@@ -73,10 +76,10 @@ ai-meta/
 ## Generated And Runtime Mapping
 
 - `~/.ai/` ← ai-meta instructions、commands、skills、scripts、config adapter，以及已登记 owner-repo skill 的发现软链；它是本机 aggregation/runtime 层，不是长期事实源。
-- `~/.agents/skills/` ← ai-meta `skills/` 与已登记 owner-repo skill 的共享发现软链，供 Codex、Kimi Code 及 Pi 的薄适配入口使用。
-- `~/.agents/AGENTS.md`、`~/.pi/agent/AGENTS.md` ← `~/.ai/instructions.md`；`~/.pi/agent/skills/` ← `~/.agents/skills/`。
+- `~/.agents/skills/` ← ai-meta `skills/` 与已登记 owner-repo skill 的共享发现软链，供 Codex、Kimi Code、Pi 及 Antigravity 的薄适配入口使用。
+- `~/.agents/AGENTS.md`、`~/.pi/agent/AGENTS.md`、`~/.gemini/config/AGENTS.md` ← `~/.ai/instructions.md`；`~/.gemini/GEMINI.md` ← `~/.ai/instructions.antigravity.md`；`~/.pi/agent/skills/`、`~/.gemini/config/skills/` ← `~/.agents/skills/`；`~/.ai/antigravity/command-skills/` ← `install.sh` 从 `commands/*.md` 生成的 Antigravity 缩写薄包装，并经 `~/.gemini/config/skills.json` 注册。
 - 客户端配置目录 ← `install.sh` 发布的最后一跳适配；手工运行态和缓存不得反向成为 repo 事实源。
-- `~/.ai/agent-frictions.md`、`~/.ai/frictions/`、`~/.ai/audits/`、`~/.ai/contexts/`、`~/.ai/work-items/`、`~/.ai/loop/`、`~/.ai/skill-verification/`、`~/.ai/rule-evals/`、`~/.ai/usage/` 和含 token 的 MCP 配置是本机私有状态，不进 git。
+- `~/.ai/frictions/`、`~/.ai/audits/`、`~/.ai/contexts/`、`~/.ai/loop/`、`~/.ai/skill-verification/`、`~/.ai/rule-evals/`、`~/.ai/usage/` 和含 token 的 MCP 配置是本机私有状态，不进 git。
 
 ## Validation
 

@@ -22,7 +22,6 @@ Read this reference only after a persistence, dispatch, post-ready correction, v
 - final-form never creates a goal. Authorized `/ll` dispatch owns compilation, verification, and adapter selection.
 - When `/ll` is selected, the first execution evidence is loop-ledger startup, an exact session path, successful contract verification, and Codex goal creation or a concrete `needs_human` result, before implementation edits.
 - A substantive correction updates the current revision. Show the changed human fields; ask only when the delta exceeds authorization, including authorization supplied by the current correction.
-- Symphony requires concrete cwd, include scope, acceptance, and safety constraints. Carry the original session id when origin-session review is expected.
 
 ## Verification Loop
 

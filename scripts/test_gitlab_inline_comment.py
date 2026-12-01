@@ -7,7 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -127,12 +127,15 @@ class GitlabMrTest(unittest.TestCase):
                         "description": "## User Description\n\nchange", "project_id": 1,
                         "squash": not squash if mismatch else squash, "force_remove_source_branch": delete,
                         "should_remove_source_branch": None,
-                    }), redirect_stdout(io.StringIO()):
+                    }), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
                     if mismatch:
                         with self.assertRaisesRegex(RuntimeError, "was created.*do not retry"):
                             self.mod.cmd_create(args)
                     else:
                         self.mod.cmd_create(args)
+                        # The !4 regression: a default_off project silently produced a non-squash MR.
+                        result = json.loads(out.getvalue().splitlines()[-1])
+                        self.assertEqual(not squash and not extra, bool(result["warnings"]))
                 command = run.call_args.args[0]
                 self.assertIn(f"--squash-before-merge={str(squash).lower()}", command)
                 self.assertIn(f"--remove-source-branch={str(delete).lower()}", command)

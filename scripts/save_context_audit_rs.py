@@ -13,6 +13,7 @@ import shutil
 import sys
 from typing import Any
 
+import agent_frictions
 import save_context_recover
 from save_context_audit_archive import (
     ARCHIVE_DIRECTORY, archive_paths, archived_runs, ensure_bundle, path_size,
@@ -27,6 +28,7 @@ WORKER_INSTRUCTIONS = (
     REPO_ROOT / "skills/save-context/references/agent-audit-worker.md"
 )
 SETTLEMENT_SCHEMA = "save-context.audit-settlement.v1"
+FRICTION_REF_PREFIX = "agent-frictions:"
 SETTLEMENT_NAME = "settlement.json"
 INSPECTION_SCHEMA = "save-context.audit-inspection.v1"
 INSPECTION_NAME = "inspection.json"
@@ -727,6 +729,11 @@ def status(args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
+def registered_signatures(root: Path) -> set[str]:
+    entries, _ = agent_frictions.load_store(root)
+    return {entry["signature"] for entry in entries}
+
+
 def settle(args: argparse.Namespace) -> dict[str, Any]:
     receipt_path = Path(args.receipt).expanduser().resolve()
     receipt = parse_json_object(
@@ -774,16 +781,26 @@ def settle(args: argparse.Namespace) -> dict[str, Any]:
             raise RuntimeError(f"destination is required for {key}")
         if not isinstance(reason, str) or not reason:
             raise RuntimeError(f"reason is required for {key}")
+        if disposition == "promoted" and destination == "global_friction":
+            if not isinstance(signature, str) or not signature:
+                raise RuntimeError(f"signature is required for {key} (promoted global_friction)")
+            # agent-frictions record-occurrence accepts only this ref; a settlement cannot be rewritten later.
+            friction_ref = FRICTION_REF_PREFIX + signature
+            # The ref is filled in below, so check the entry it points to exists; otherwise the
+            # settlement would cite a friction nobody registered.
+            if signature not in registered_signatures(args.frictions_root):
+                raise RuntimeError(
+                    f"signature {signature} for {key} is not in the friction register; "
+                    "run `agent-frictions add --no-occurrence --signature "
+                    f"{signature} ...` first, then settle")
+            if durable_ref in (None, ""):
+                durable_ref = friction_ref
+            elif durable_ref != friction_ref:
+                raise RuntimeError(f"durable_ref for {key} must be {friction_ref}")
         if disposition in {"promoted", "resolved", "deferred"} and (
             not isinstance(durable_ref, str) or not durable_ref
         ):
             raise RuntimeError(f"durable_ref is required for {key} ({disposition})")
-        if disposition == "promoted" and destination == "global_friction" and (
-            not isinstance(signature, str) or not signature
-        ):
-            raise RuntimeError(
-                f"signature is required for {key} (promoted global_friction)"
-            )
         normalized = {
             "lane": lane,
             "audit_id": candidate_id,
@@ -1138,6 +1155,7 @@ def parser() -> argparse.ArgumentParser:
     settlement_source = settle_parser.add_mutually_exclusive_group(required=True)
     settlement_source.add_argument("--input")
     settlement_source.add_argument("--template", action="store_true")
+    settle_parser.add_argument("--frictions-root", type=Path, default=agent_frictions.default_root())
 
     discard_parser = commands.add_parser("discard")
     discard_parser.add_argument("--receipt", required=True)

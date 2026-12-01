@@ -36,7 +36,7 @@ ff:
 - `blocking_questions`: at most one active pre-dispatch question.
 - Deletion authorization: conceptual cleanup or removal intent is insufficient. Put the exact target paths in scope and keep one confirmation question blocking until the user approves that exact list.
 - `ready_for_dispatch`: true only when `blocking_questions` is empty and the receiver can start without reinterpretation.
-- `dispatch_target`: `codex`, `symphony`, `manual`, or `unknown`.
+- `dispatch_target`: `codex`, `manual`, or `unknown`.
 
 ## Gated Fields
 
@@ -74,7 +74,7 @@ ff:
 
   `runtime` is exactly `rollerskate`. Use `fit` only when stable identity, structural admission, bounded authority, dedupe/freshness, terminal oracle, and human fallback are all proven. Otherwise use `partial` with non-empty `missing_gates` and do not recommend automatic Run admission. `evidence` and `smallest_experiment` are non-empty for both values. Omit the whole object when the signal is absent; never serialize `not_fit` or an empty candidate.
 - `output_target`: use `context` only for saved or cross-session recovery output; ordinary chat defaults to `chat` without serializing it.
-- `origin_session_id`: capture the creator's stable thread id only when final-form crosses context, GTD, Symphony, rework, or handoff boundaries.
+- `origin_session_id`: capture the creator's stable thread id only when final-form crosses context, GTD, rework, or handoff boundaries.
 
 ## loop-ledger-compatibility
 

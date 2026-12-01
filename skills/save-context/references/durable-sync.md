@@ -8,7 +8,7 @@ Review the full conversation and classify new information before writing:
 |---|---|---|---|
 | Global preferences | `~/.ai/instructions.md` | User habits, cross-project rules, tool environment | Applies across projects |
 | Tool routes | `~/.ai/tool-routes.md` | Stable default entrypoints for tool-oriented task intents | Agent only needs to know which entrypoint to use |
-| Agent frictions | `~/.ai/agent-frictions.md` | Reproducible tool/route obstacles and improvement candidates | Fix the default path instead of teaching a workaround |
+| Agent frictions | `~/.ai/scripts/agent-frictions` (register under `~/.ai/frictions/`) | Reproducible tool/route obstacles and improvement candidates | Fix the default path instead of teaching a workaround |
 | Project architecture | `<project>/AGENTS.md` | Mission, structure, symlinks, conventions, workflow rules | Project-specific but not task-specific |
 | Project plan docs | `<project-root>/docs/plan/` | Agent-authored execution plans, migration plans, staged rollout plans not yet implemented | Not current architecture |
 | Implemented durable docs | `<repo>/docs/architecture/index.md`, `<repo>/docs/decisions.md`, `index.md` | ADRs, implemented decisions, current architecture, backlog status | Needs traceability |
@@ -59,11 +59,12 @@ treat it as a friction candidate even when the fallback succeeded. Example:
 `fd` is referenced as a preferred project-tree search tool but is unavailable,
 so the agent repeatedly uses `rg --files` or approved `find` instead.
 
-Record friction in `~/.ai/agent-frictions.md` only when it is likely to recur
-and could be fixed by a script, skill, tool description, install step, approval
-prefix, thin wrapper, or routing rule.
+Register friction with `agent-frictions add` / `hit` only when it is likely to
+recur and could be fixed by a script, skill, tool description, install step,
+approval prefix, thin wrapper, or routing rule. The thresholds and commands live
+in `~/.ai/tool-routes.md`「Agent 执行摩擦」.
 
-Before adding an Open entry, compare its normalized mechanism Signature with existing Open entries. A match never creates a second title or copies the full incident narrative. For a settled global friction, use `agent-frictions record-occurrence` so the receipt-derived `thread_id + project_cwd` identity is idempotently recorded and `复现` is computed as distinct occurrences minus one; use `--initialize` only immediately after creating a new entry. A legacy entry without Occurrence identities requires exact-evidence migration and must not infer `+0` from a missing counter.
+Before `add`, compare the normalized mechanism signature with `agent-frictions list --status all`. A match is recorded with `hit`, never as a second entry or a copied incident narrative. For a settled audit's global friction, use `agent-frictions record-occurrence`; it records the audited Codex session once per session and project, and the occurrence count is the number of those rows.
 
 Do not record ordinary coding pitfalls, project progress, active Doing /
 Blocked / Next Steps, raw transcripts, or one-off failures with no plausible

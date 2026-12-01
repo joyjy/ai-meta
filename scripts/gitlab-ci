@@ -118,6 +118,8 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("-R", "--repo", help="Explicit repository path or URL.")
     wait.add_argument("--timeout", type=float, default=900, help="Total deadline in seconds (default 900).")
     wait.add_argument("--interval", type=float, default=10, help="Polling interval in seconds (default 10).")
+    wait.add_argument("--fail-fast", action="store_true",
+                      help="Return as soon as a job that is not allowed to fail has failed.")
     wait.set_defaults(with_job_details=True)
     subparsers.add_parser("usage", help="Print local call statistics as JSON.")
     return parser

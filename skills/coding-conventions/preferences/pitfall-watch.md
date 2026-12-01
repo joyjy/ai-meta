@@ -2,7 +2,7 @@
 
 本文件保存尚未达到长期工程约定门槛的一次性 pitfall signature。它不是执行规则；agent 仅在后续 audit 命中同一归一化机制时更新 occurrence，不能因为本文件存在就主动加载或约束项目。
 
-每条候选记录 `Signature`、首次与最近证据、独立 session / project occurrence 数，以及下一次命中后的处置。首次命中不进入模板；同一 signature 在独立 session / project 第二次命中后评估 temporary pitfall，跨项目持续复现后才评估长期模板。
+每条候选记录 `Signature`、首次与最近证据、独立 session / project occurrence 数，以及下一次命中后的处置。首次命中不进入团队约定；同一 signature 在独立 session / project 第二次命中后评估 temporary pitfall，跨项目持续复现后才评估写入团队约定。
 
 ## Watch
 

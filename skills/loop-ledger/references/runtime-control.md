@@ -16,11 +16,11 @@ Write `{"ff": <authorized sparse final-form>}` plus optional `id`, `project_abbr
 
 Existing capability inventory maps into the loop-ledger target. Important done conditions must carry provenance such as existing script, runtime state, runtime integration, domain model, user feedback, fixture, test, or explicitly supported inference. Missing coverage is an acceptance gap.
 
-The compiler always sets the runtime adapter to `codex_goal`. The value also binds a Claude Code `/goal` run, because both hosts need the same goal authorization and amendment guards. For a displayed final-form, preserve its confirmed goal verbatim and bind authorization to that revision. For an explicit loop-ledger invocation with a task, compile sparse final-form fields internally from that exact request plus visible context and bind authorization source `user_request`; do not introduce a second confirmation boundary. The current loop-ledger workflow does not dispatch manual, Symphony, or GTD runtimes.
+The compiler always sets the runtime adapter to `codex_goal`. The value also binds a Claude Code `/goal` run, because both hosts need the same goal authorization and amendment guards. For a displayed final-form, preserve its confirmed goal verbatim and bind authorization to that revision. For an explicit loop-ledger invocation with a task, compile sparse final-form fields internally from that exact request plus visible context and bind authorization source `user_request`; do not introduce a second confirmation boundary. The current loop-ledger workflow does not dispatch manual or GTD runtimes.
 
 Before writing, the compiler binds new runs to `runtime_binding.hot_packet` protocol `ll-turn@2`, normalizes whitespace, removes exact duplicate scope / acceptance items, and preflights the complete eight-line packet against a 1200-character soft target and 1800-character hard limit. The budget includes prefixes and fixed protocol text; fields share one pool rather than receiving independent limits. A normal compile returns the total and per-field contributions with the output path. Use `ll-compile <exact-path> --input <ff.json> --preflight` for the same JSON report without creating the ledger. If the packet remains over the hard limit, revise the largest source contribution or fixed protocol text; never truncate or drop scope and acceptance to make it fit. Existing `ll-turn@1` contracts keep their rendering and have no acceptance gate. Existing `800/1200` contracts remain readable and keep enforcing their embedded legacy budget; contracts without a packet policy remain readable but do not gain a bounded-budget claim.
 
-The compiler initializes and verifies `~/.ai/loop/<session>.ll`; remove the temporary final-form input afterward. `ll-workitem` is a compatibility wrapper over the same compiler. Do not create a separate brief, state, trajectory, or evidence file for the run; append those records to the ledger block. Existing legacy sidecars may be read during migration but are not the new write target.
+The compiler initializes and verifies `~/.ai/loop/<session>.ll`; remove the temporary final-form input afterward. Do not create a separate brief, state, trajectory, or evidence file for the run; append those records to the ledger block. Existing legacy sidecars may be read during migration but are not the new write target.
 
 ## Appended Events
 
@@ -33,7 +33,7 @@ Use a short JSON event file and `ll-ledger append <exact-path> --event-file <fil
 - `contract_patch`: a rare explicit correction to scope, acceptance, authorization, or runtime binding;
 - `focus_added`, `focus_activated`, `focus_completed`, and `focus_superseded`: the bounded focus queue;
 - `reply_compiled`: a structured turn result, optional `acceptance_met`, and optional next focus;
-- `hot_rejected`, `human_decision`, `root_amendment`, and `session_rebind`: Symphony session and human-control transitions.
+- `hot_rejected`, `human_decision`, `root_amendment`, and `session_rebind`: human-control and session transitions.
 
 Events are append-only. The verifier derives the effective contract by applying them in order. Use contract patches only after user corrections or evidence-backed gate changes; ordinary progress uses checkpoint/evidence/exit events.
 
@@ -76,7 +76,7 @@ If the bound Codex goal is paused or blocked and the callable goal tools do not 
 
 ## Recovery And Human Gates
 
-Recover in this order: exact path already bound to the session/dispatch/WorkItem/handoff, explicit loop-ledger request, visible confirmed final-form, context final-form, then return to final-form. Never scan for newest.
+Recover in this order: exact path already bound to the session/dispatch/handoff, explicit loop-ledger request, visible confirmed final-form, context final-form, then return to final-form. Never scan for newest.
 
 On resume after compaction or a terminal-ready user confirmation:
 
@@ -89,4 +89,4 @@ Ask only when an unresolved decision or missing authority affects scope, destruc
 
 A loop-ledger whose runtime projection is already `completed` is terminal and cannot be amended or reopened. If the user requests another loop-ledger run after completion, compile that request as a new final-form, initialize a new loop-ledger, and bind a new goal. An ordinary follow-up returns to the caller workflow unless the main skill’s Admission rules select controlled execution and the required goal authority is present. Do not append ordinary feedback, `root_amendment`, or `contract_patch` events to make the completed run active again. `root_amendment` remains only for non-terminal legacy adapters without a bound goal and cannot carry structural fields.
 
-For explicit focus transitions, hot rejection, human decisions, session rebinding, or a user-authorized Root amendment, use the corresponding `ll-turn` subcommand. `ll-workitem` only compiles a dispatch-ready WorkItem final-form; it does not own runtime transitions.
+For explicit focus transitions, hot rejection, human decisions, session rebinding, or a user-authorized Root amendment, use the corresponding `ll-turn` subcommand.

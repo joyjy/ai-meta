@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -305,7 +306,13 @@ def inspect(entry: dict[str, Any], registry: list[tuple[str, int, str]]) -> dict
         elif entry["head"] != mr["sha"]:
             rel = git(path, "merge-base", "--is-ancestor", entry["head"], mr["sha"], check=False).returncode
             if rel == 128:
-                keep(f"本地缺少 MR !{mr['iid']} 的最终 head {mr['sha'][:8]}，需先 fetch")
+                reason = f"本地缺少 MR !{mr['iid']} 的最终 head {mr['sha'][:8]}，需先 fetch"
+                repo_url, separator, _ = (mr.get("url") or "").partition("/-/merge_requests/")
+                if separator:
+                    command = shlex.join(["git", "-C", path, "fetch", repo_url + ".git",
+                                          f"refs/merge-requests/{mr['iid']}/head"])
+                    reason += f"：{command}；成功后重新运行 wt-sweep list"
+                keep(reason)
             elif rel != 0:
                 if mr["state"] == "merged" and patch_equivalent(path, entry["head"], mr["sha"]):
                     item["patch_equivalent_to"] = mr["sha"]
@@ -449,6 +456,8 @@ def remove(paths: list[str], roots: list[str], registry: list[str], dry_run: boo
             failed += 1
             continue
         print(f"REMOVED {path}（branch {item['branch'] or '(detached)'} 保留）")
+        if item["registrations"]:
+            print(f"    残留登记需同步移除：{' '.join(item['registrations'])}")
     return 1 if failed else 0
 
 

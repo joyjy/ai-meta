@@ -98,7 +98,7 @@ LLM_COUNCIL_NON_INVOKE_RE = re.compile(
     re.IGNORECASE,
 )
 GTD_ENTRYPOINT_RE = re.compile(
-    r"\bgtd\b|待办|滴答|开工|MR\s*队列|WorkItem|Meego|个人任务|个人目标"
+    r"\bgtd\b|待办|滴答|开工|MR\s*队列|Meego|个人任务|个人目标"
 )
 GTD_RUNTIME_RE = re.compile(
     r"\bgtd\s+runtime\b|GTD\s+runtime|本地运行面|挂在\s*runtime|daemon",
@@ -159,7 +159,7 @@ GTD_ENTRYPOINT_ROUTE = {
     "entrypoint": "~/.ai/scripts/gtd",
     "tool_route": "~/.ai/tool-routes.md#gtd-个人目标域",
     "notes": [
-        "Use the GTD aggregate script for personal tasks, todos, calendar/project focus, MR queue, WorkItem handoff, Meego, and TickTick operations.",
+        "Use the GTD aggregate script for personal tasks, todos, calendar/project focus, MR queue, Meego, and TickTick operations.",
         "Do not bypass GTD to edit lower-level personal runtime state directly by default.",
     ],
 }

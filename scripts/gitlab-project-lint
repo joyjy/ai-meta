@@ -62,8 +62,11 @@ PROTECTED_BRANCH_SETTINGS = {
     "merge_access_level": 30,
     "push_access_level": 0,
 }
-PUSH_RULE_SETTINGS = {
-    "branch_name_regex": r"^(epic|feat|fix|test|doc|proposal)-",
+BRANCH_NAME_PREFIXES = r"(epic|feat|fix|test|doc|proposal)-"
+DEFAULT_BRANCH_NAME_REGEX = f"^{BRANCH_NAME_PREFIXES}"
+PROJECT_BRANCH_NAME_REGEX = {
+    "https://gitlab.example.com/example-org/idp/idp-app-service":
+        f"^(?:{BRANCH_NAME_PREFIXES}|integration-ontest$)",
 }
 GLOBAL_PUSH_USER_EXCEPTIONS = {
     "Arch-CICD-Worker",
@@ -493,9 +496,9 @@ def glab_json(endpoint: str, hostname: str = "") -> Any:
     return json.loads(run(cmd))
 
 
-def scan_branches(repo: str, hostname: str, default_branch: str | None) -> dict[str, Any]:
+def scan_branches(repo: str, hostname: str, default_branch: str | None,
+                  pattern: str = DEFAULT_BRANCH_NAME_REGEX) -> dict[str, Any]:
     """Scan existing heads against our target baseline, independently of installed push rules."""
-    pattern = PUSH_RULE_SETTINGS["branch_name_regex"]
     names: set[str] = set()
     page = 1
     while True:
@@ -578,14 +581,12 @@ def check_approval_rules(rules: list[dict[str, Any]], *, flow: str = "l1") -> li
     return findings
 
 
-def check_push_rule(push_rule: dict[str, Any] | None) -> list[Finding]:
-    actual_rule = push_rule or {}
-    findings: list[Finding] = []
-    for field, expected in PUSH_RULE_SETTINGS.items():
-        actual = actual_rule.get(field)
-        if actual != expected:
-            findings.append(Finding("push_rule", field, actual, expected))
-    return findings
+def check_push_rule(push_rule: dict[str, Any] | None,
+                    pattern: str = DEFAULT_BRANCH_NAME_REGEX) -> list[Finding]:
+    actual = (push_rule or {}).get("branch_name_regex")
+    if actual in (DEFAULT_BRANCH_NAME_REGEX, pattern):
+        return []
+    return [Finding("push_rule", "branch_name_regex", actual, pattern)]
 
 
 def access_level_value(levels: Any) -> str | None:
@@ -940,6 +941,8 @@ def lint(args: argparse.Namespace) -> int:
             f"Unsupported GitLab squash policy for {flow}: {squash}. Expected one of: {', '.join(sorted(BASELINE_SQUASH_POLICIES))}"
         )
     project = glab_json(project_endpoint(repo), args.hostname or "")
+    branch_pattern = PROJECT_BRANCH_NAME_REGEX.get(
+        project.get("web_url"), DEFAULT_BRANCH_NAME_REGEX)
     approvals = glab_json(f"{project_endpoint(repo)}/approvals",
                           args.hostname or "")
     rules = glab_json(f"{project_endpoint(repo)}/approval_rules",
@@ -959,10 +962,12 @@ def lint(args: argparse.Namespace) -> int:
         *check_project(project, squash, flow=flow, has_pipeline=has_pipeline),
         *check_approvals(approvals),
         *check_approval_rules(rules, flow=flow),
-        *check_push_rule(push_rule),
+        *check_push_rule(push_rule, branch_pattern),
         *check_protected_branches(project, protected_branches)
     ]
-    branch_scan = scan_branches(repo, args.hostname or "", project.get("default_branch")) if args.scan_branches else None
+    branch_scan = scan_branches(
+        repo, args.hostname or "", project.get("default_branch"), branch_pattern
+    ) if args.scan_branches else None
     status = lint_status(flow, findings)
     if args.write_index:
         extra_values = {"squash": squash} if defaulted_squash else None

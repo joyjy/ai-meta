@@ -19,7 +19,7 @@ tags: [ai-meta, architecture, source-of-truth]
 - 可版本管理源文件留在各自 owner repo；`<maintenance-checkout>/` 拥有全局底座、ai-meta 自有 workflow 和跨客户端发布注册。
 - `~/.ai/` 是本机运行态 aggregation 点，不是长期事实源。
 - 能进 git 的内容应该回到对应 owner repo 维护；项目能力 skill 不复制进 ai-meta。
-- `~/.ai/contexts/`、`~/.ai/work-items/`、`~/.ai/skill-verification/` 和 token 类本机私有状态不进 git。
+- `~/.ai/contexts/`、`~/.ai/skill-verification/` 和 token 类本机私有状态不进 git。
 - skill verification 的规则、schema 和 CLI 归 ai-meta；逐次改动的加载回执与行为样本属于本机运行证据，只写入 `~/.ai/skill-verification/changes/`。
 - Codex plugin 的 marketplace 描述、manifest、hook adapter 和 helper 脚本进 repo；
   `~/.codex` 里的 marketplace 注册、安装缓存、启用状态和 hook trust 是本机运行态。
@@ -33,8 +33,8 @@ context 文件位于 `~/.ai/contexts/<abbr>.md`，采用 v3 单文件格式：
 - YAML 字段：goal、mainline、workstreams、updated 等结构化状态。
 - Markdown body：Constraints & Preferences、Doing、Blocked、Key Decisions、Next Steps、Critical Context、Relevant Files。
 
-context 只保存恢复索引，不保存完整过程分析；长期事实应回写到 `ai-meta`、`gtd`、
-`symphony-lite` 或具体项目自己的 source of truth。
+context 只保存恢复索引，不保存完整过程分析；长期事实应回写到 `ai-meta`、`gtd`
+或具体项目自己的 source of truth。
 
 ### MCP Boundary
 
@@ -54,7 +54,7 @@ context 只保存恢复索引，不保存完整过程分析；长期事实应回
 - 发布客户端最后一跳软链。
 - 清理 install script 中仍显式登记的退役入口。
 
-项目 skill source 不存在时，安装器清理自己管理的旧发现软链并跳过该能力；source 存在但缺少 Codex metadata 时失败，避免发布半个 skill。它不负责生成私有 token 配置，也不把运行态 context / work-items 写入 git。
+项目 skill source 不存在时，安装器清理自己管理的旧发现软链并跳过该能力；source 存在但缺少 Codex metadata 时失败，避免发布半个 skill。它不负责生成私有 token 配置，也不把运行态 context 写入 git。
 
 ### Project Source Map
 

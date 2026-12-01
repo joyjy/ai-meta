@@ -205,6 +205,22 @@ class AmtGitRefreshTest(unittest.TestCase):
         )
         self.assertEqual(report["state"], "healthy")
 
+    def test_linked_worktree_is_reported_without_fast_forward(self) -> None:
+        worktree = self.root / "clean-wt"
+        git(self.clean, "worktree", "add", "-b", "wt-branch", str(worktree), self.before)
+        git(worktree, "branch", "--set-upstream-to", "origin/main", "wt-branch")
+        nested = worktree / "build/nested"
+        subprocess.run(["git", "init", str(nested)], check=True, capture_output=True)
+
+        report = self.run_refresh()
+
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), self.before)
+        self.assertEqual(git(self.clean, "rev-parse", "HEAD"), self.remote_head)
+        refreshed = {item["path"] for item in report["repositories"]}
+        self.assertNotIn(str(worktree), refreshed)
+        self.assertNotIn(str(nested), refreshed)
+        self.assertEqual([item["path"] for item in report["ignored_worktrees"]], [str(worktree)])
+
     def test_one_repository_failure_does_not_stop_later_repositories(self) -> None:
         git(self.clean, "remote", "set-url", "origin", str(self.root / "missing.git"))
         report = self.run_refresh()

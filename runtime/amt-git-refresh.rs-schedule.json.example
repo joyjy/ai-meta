@@ -3,7 +3,7 @@
   "workflows": [
     {
       "schemaVersion": "OwnerExternalWorkflowRegistration@1",
-      "ref": "workflow:amt/git-refresh@1",
+      "ref": "workflow:amt/git-refresh@2",
       "inputSchema": "AmtGitRefreshInput@1",
       "fixedInput": {
         "mode": "branch-cleanup-dry-run"
@@ -19,6 +19,8 @@
           "/Users/you/Documents/projects/example-device-api",
           "--exclude",
           "/Users/you/Documents/projects/example-workflow-service",
+          "--exclude",
+          "/Users/you/Documents/reference/impeccable",
           "--output",
           "/Users/you/.ai/amt/runtime/git-refresh.json",
           "--cleanup-merged-branches",

@@ -1,6 +1,6 @@
 # ai-meta
 
-本仓库负责维护 `~/.ai/` 工具链配置，让 Claude Code、OpenCode、Codex、Kimi Code、Pi 在各自能力边界内
+本仓库负责维护 `~/.ai/` 工具链配置，让 Claude Code、OpenCode、Codex、Kimi Code、Pi、Antigravity 在各自能力边界内
 共享长期规则和稳定工具入口。这里的一致性是能力边界对齐，不是把所有客户端强行做成同
 一种入口。
 
@@ -17,9 +17,10 @@
 - 个人 AI 系统模块、工作域、子模块和 context abbr 的归属以
   [`docs/project-map.md`](docs/project-map.md) 为准；新增长期对象时先登记维护边界。
 - ai-meta 自有源文件在本 repo；项目能力的 canonical skill 留在 owner repo，由 `install.sh` 登记并发布发现软链。`~/.ai/` 只放软链或本机运行态文件；各工具配置目录只做最后一跳适配。
-- `~/.ai/contexts/`、`~/.ai/work-items/` 和含 token 的 `~/.ai/mcp/config.json` 不进 git。
+- `~/.ai/contexts/` 和含 token 的 `~/.ai/mcp/config.json` 不进 git。
 - 允许经由 `~/.ai/instructions.md` 编辑全局指令，但该路径必须保持为指向 `instructions.md`
   的软链；若被编辑器替换成真实文件，运行 `bash install.sh` 修复。
+- `instructions.md` 只放六端共用的规则，不超过 24,000 字节（Antigravity 的单文件上限）。只对 Codex 有效的规则写 `instructions.codex.md`，改完运行 `~/.ai/scripts/sync-codex-instructions sync`；只对 Antigravity 有效的规则写 `instructions.antigravity.md`（软链到 `~/.gemini/GEMINI.md`），同样不超过 24,000 字节；只对 Claude Code 有效的规则写进 `rules/claude/`（整目录软链为 `~/.claude/rules/`）；分层方式见 `docs/architecture/horizontal-client-consistency.md`。
 
 ## 编辑规则
 
@@ -35,7 +36,7 @@
 - 仅允许用户显式调用的 skill 必须同时维护 Claude 的 `disable-model-invocation: true` 和 Codex 的 `agents/openai.yaml` → `policy.allow_implicit_invocation: false`；若缩写 command 指向该 skill，command frontmatter 也必须声明前者。修改后运行 `scripts/check-skill-invocation-policies`。
 - 每个发布给 Codex 的 skill 都必须在 `agents/openai.yaml` 维护 `interface.display_name` 和 `interface.short_description`；是否允许隐式调用仍由独立的 `policy.allow_implicit_invocation` 决定。
 - 发布 skill 的 canonical identity 必须是描述性 kebab-case，且 `skills/<id>/`、frontmatter `name`、首个 H1 和 `agents/openai.yaml` 的 `display_name` 完全一致；不另建 Title Case 展示名。`bb`、`cc`、`dd`、`ee`、`ff`、`ll`、`rr` 等缩写只作为用户调用 alias 或 command 入口，不进入 canonical path、标题或普通 agent 文案。
-- `~/.ai/agent-frictions.md` 是本机跨项目工具摩擦 inbox；维护时按 `tool-routes.md` 的「Agent 执行摩擦」入口读取，纯恢复按 `load-context` 的 count-only 规则执行；详情仅在修复或 triage 时展开。
+- 本机跨项目工具摩擦登记在 `~/.ai/frictions/`（`frictions.jsonl` 与 `occurrences.jsonl`），只经 `~/.ai/scripts/agent-frictions` 读写；登记门槛和命令见 `tool-routes.md` 的「Agent 执行摩擦」，纯恢复按 `load-context` 的 count-only 规则执行；详情仅在修复或 triage 时展开。
 - 维护跨客户端入口前先确认目标客户端发现机制。Codex 没有本地自定义 agents / slash commands 目录概念；需要桥接工作域能力时，使用可发现 skill、MCP tool 或脚本入口，不能只落 `commands/*.md` / `~/.ai/commands/*.md`，也不机械套用 Claude / OpenCode 的 subagent 结构。
 - 个人 l3 项目的测试优先覆盖主路径 smoke / integration；确认 CLI / command 调用的接口和
   参数正确、关键接口能跑通即可。默认不为边界排列、格式细节、help 文案或内部 helper 铺大量
@@ -50,6 +51,5 @@
 
 ## coding-conventions 适用范围
 
-- 本仓库以 skill、command 和文档入口为主，不常驻接入 `coding-conventions:begin general` 受控块。
-- 修改 `scripts/`、测试、安装脚本或其他工程代码时，可按需读取 `general` 模板作为本次
-  session 的工程偏好，但不要让它覆盖 skill / command / durable docs 的维护规则。
+- 本仓库以 skill、command 和文档入口为主，不常驻接入团队约定链接块。
+- 修改 `scripts/`、测试、安装脚本或其他工程代码时，可按需读取团队约定 `general.md` 作为本次 session 的工程偏好，但不要让它覆盖 skill / command / durable docs 的维护规则。

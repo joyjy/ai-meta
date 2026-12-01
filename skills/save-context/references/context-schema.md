@@ -30,6 +30,8 @@ details: |
 
 Fixed writer 会校验并把该 route 合并进现有 context，更新 `updated` 与 route index，同时保留 mainline 和其他 workstream。
 
+可选 `source_refs` 声明本分线负责、但仓库归属其他项目的 MR 或 issue。值使用 GTD 的 sourceRef 原文，例如 `mr:example-org/idp/idp-auth-service!474`。GTD 面板按完全相等把这些项归到本项目，优先于按仓库归属。同一个 ref 只在一个项目中声明，多个项目同时声明时 GTD 不判定归属。payload 省略该字段时，writer 保留原值；写 `[]` 时清空。
+
 ## Context.v3
 
 ```markdown

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).parent
-WORKITEM = ROOT / "ll-workitem"
+COMPILE = ROOT / "ll-compile"
 TURN = ROOT / "ll-turn"
 HOT = ROOT / "ll-hot-block"
 LEDGER = ROOT / "ll-ledger"
@@ -41,13 +41,14 @@ class LLTurnTest(unittest.TestCase):
             "id": "turn",
             "ff": {
                 "goal": "完成验收跟踪",
+                "scope": {"include": ["ledger"]},
                 "acceptance": acceptance,
                 "blocking_questions": [],
                 "ready_for_dispatch": True,
             },
         })
         initialized = self.run_cli(
-            str(WORKITEM), "init", str(ledger), "--input", str(workitem))
+            str(COMPILE), str(ledger), "--input", str(workitem))
         self.assertEqual(0, initialized.returncode, initialized.stderr)
         return ledger
 
@@ -82,6 +83,7 @@ class LLTurnTest(unittest.TestCase):
                 "project_root": str(root),
                 "ff": {
                     "goal": "交付可恢复的多轮工作",
+                    "scope": {"include": ["ledger"]},
                     "acceptance": ["两个 Focus 均有证据"],
                     "checks": ["integration smoke"],
                     "blocking_questions": [],
@@ -89,7 +91,7 @@ class LLTurnTest(unittest.TestCase):
                 },
             })
             initialized = self.run_cli(
-                str(WORKITEM), "init", str(ledger), "--input", str(workitem))
+                str(COMPILE), str(ledger), "--input", str(workitem))
             self.assertEqual(0, initialized.returncode, initialized.stderr)
 
             first_reply = self.write_json(root / "first.json", {
@@ -256,13 +258,14 @@ class LLTurnTest(unittest.TestCase):
                 "id": "reject-hot",
                 "ff": {
                     "goal": "保持 Root 不漂移",
+                    "scope": {"include": ["ledger"]},
                     "acceptance": ["Root 未被擅改"],
                     "blocking_questions": [],
                     "ready_for_dispatch": True,
                 },
             })
             initialized = self.run_cli(
-                str(WORKITEM), "init", str(ledger), "--input", str(payload))
+                str(COMPILE), str(ledger), "--input", str(payload))
             self.assertEqual(0, initialized.returncode, initialized.stderr)
             rejection = self.write_json(
                 root / "rejection.json", {"reason": "root_goal_changed"})
@@ -281,13 +284,14 @@ class LLTurnTest(unittest.TestCase):
                 "id": "bounded-hot",
                 "ff": {
                     "goal": "保持 packet 有界",
+                    "scope": {"include": ["ledger"]},
                     "acceptance": ["超限事件不写入 ledger"],
                     "blocking_questions": [],
                     "ready_for_dispatch": True,
                 },
             })
             initialized = self.run_cli(
-                str(WORKITEM), "init", str(ledger), "--input", str(payload))
+                str(COMPILE), str(ledger), "--input", str(payload))
             self.assertEqual(0, initialized.returncode, initialized.stderr)
             before = ledger.read_text(encoding="utf-8")
             reply = self.write_json(root / "reply.json", {
@@ -316,13 +320,14 @@ class LLTurnTest(unittest.TestCase):
                 "id": "active-amendment",
                 "ff": {
                     "goal": "完成初始目标",
+                    "scope": {"include": ["ledger"]},
                     "acceptance": ["初始目标有证据"],
                     "blocking_questions": [],
                     "ready_for_dispatch": True,
                 },
             })
             initialized = self.run_cli(
-                str(WORKITEM), "init", str(ledger), "--input", str(workitem))
+                str(COMPILE), str(ledger), "--input", str(workitem))
             self.assertEqual(0, initialized.returncode, initialized.stderr)
             amendment = self.write_json(root / "amendment.json", {
                 "actor": "user",
@@ -345,13 +350,14 @@ class LLTurnTest(unittest.TestCase):
                 "id": "structural-patch",
                 "ff": {
                     "goal": "完成初始目标",
+                    "scope": {"include": ["ledger"]},
                     "acceptance": ["初始目标有证据"],
                     "blocking_questions": [],
                     "ready_for_dispatch": True,
                 },
             })
             initialized = self.run_cli(
-                str(WORKITEM), "init", str(ledger), "--input", str(workitem))
+                str(COMPILE), str(ledger), "--input", str(workitem))
             self.assertEqual(0, initialized.returncode, initialized.stderr)
             event = self.write_json(root / "patch.json", {
                 "type": "contract_patch",
@@ -375,13 +381,14 @@ class LLTurnTest(unittest.TestCase):
                 "id": "completed-amendment",
                 "ff": {
                     "goal": "完成终态目标",
+                    "scope": {"include": ["ledger"]},
                     "acceptance": ["终态目标有证据"],
                     "blocking_questions": [],
                     "ready_for_dispatch": True,
                 },
             })
             initialized = self.run_cli(
-                str(WORKITEM), "init", str(ledger), "--input", str(workitem))
+                str(COMPILE), str(ledger), "--input", str(workitem))
             self.assertEqual(0, initialized.returncode, initialized.stderr)
             completed_reply = self.write_json(root / "completed.json", {
                 "status": "completed",

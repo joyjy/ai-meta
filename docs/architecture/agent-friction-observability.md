@@ -18,18 +18,26 @@ tags: [ai-meta, architecture, agent-ll, observability]
 ## Current Facts
 
 稳定入口是 `~/.ai/scripts/agent-frictions`，源文件为 repo `scripts/agent-frictions` 与
-`scripts/agent_frictions.py`。v0 支持：
+`scripts/agent_frictions.py`。
+
+摩擦登记（2026-11-24 从 Markdown inbox 迁移）是 `~/.ai/frictions/` 下的两份 JSONL：
+
+- `frictions.jsonl`（`agent.friction.entry.v1`）：每条摩擦一行，记 signature、标题、场景、障碍、fallback、影响、改善方向、状态（`open` / `frozen` / `resolved` / `ignored`），以及冻结原因、重评触发、结论和带日期的维护备注。`add` 新建，`update` 改状态和正文，写入时整份原子替换。
+- `occurrences.jsonl`（`agent.friction.occurrence.v1`）：每个碰到摩擦的会话追加一行，记 signature、client、session、project、时间和来源 `via`。`hit` 写 `self`；`record-occurrence` 写 `audit`；迁移时旧条目没有会话身份，每条补一行 `migrated`，session 为空。同一 signature、client、session、project 只记一次，出现次数就是行数。
+- `list`、`show`、`render` 只读；`render` 生成的 Markdown 只是阅读视图，不是事实源。所有写入在 `frictions.lock` 上持有同一把锁。
+
+客观事件部分支持：
 
 - `collect`：读取 Codex active / archived rollout JSONL，只消费 `session_meta`、
   `turn_aborted` 和 `patch_apply_end` 的结构化 metadata；
 - `checkpoint`：把明确选择的 event IDs 归属 exact loop-ledger contract 或 stable context route；
 - `claim`：把一个 exact context route 的 events 原子转移给 exact loop-ledger contract，并保留
   `claimed_from`；
-- `list`：按 owner、lifecycle 和 exact `source-id` / `thread-id` 查询安全摘要；
+- `events`：按 owner、lifecycle 和 exact `source-id` / `thread-id` 查询安全摘要；
 - `status`：只返回指定 owner 的 actionable count 及 lifecycle / event-type 计数，供 save/load 提醒，不展开 facts；其中 actionable 仅包含 `pending` / `claimed`，`deferred` 仍保留在 lifecycle 统计中但不触发待处理提示；
 - `settle`：要求 exact expected owner 和显式 resolution，将候选标记为 `promoted`、
   `resolved`、`ignored` 或 `deferred`，settled events 写月度 JSONL rollup；
-- `record-occurrence`：消费已结算 audit 中由 receipt 派生的 exact thread/project identity，在 Agent 已完成 signature 归并后幂等更新对应 durable entry；同一 signature 的多 lane 只形成一个 occurrence，新条目首次登记需要显式 `--initialize`，无 identity 的旧条目 fail closed；
+- `record-occurrence`：消费已结算 audit 中由 receipt 派生的 exact thread/project identity，在 Agent 已完成 signature 归并后为对应摩擦追加一行 `via: audit` 的出现记录；promoted item 的 `durable_ref` 必须是 `agent-frictions:<signature>`，同一 signature 的多 lane 只形成一个 occurrence，会话已自己登记时不重复计数；
 - `cleanup --dry-run`：按 event-level TTL 输出 exact delete / orphan-review / protected paths，
   不执行删除。
 
@@ -53,7 +61,7 @@ v0 产生 `task_aborted`、`patch_failure` 和 `repeated_file_edit_candidate`。
 - `/save-context` 负责 checkpoint 和 semantic settlement；context route identity 本身就是查询键，
   不扩展 `context.v3` 或复制 event body。选择 `promoted` 时必须同步形成 durable entry 或已确认 final-form。
 - loop-ledger 写入并验证 exact session file 后才可 claim 同 route events。objective events 与单文件 loop-ledger 中仅用于当前任务 correction 的 feedback 是不同 schema 和 ownership；legacy future-loop feedback 与 `<session>.feedback.jsonl` 只作为迁移输入保留。
-- `save-context` 在会话证据仍可用时结算当前 scope 的 objective events，但不成为 event owner。独立 audit 的结果由显式 follow-up 结算；promoted `global_friction` settlement 必须写入 normalized signature，helper 从可信 receipt 派生唯一的 `thread_id + project_cwd` occurrence，同一 settlement 内指向相同 `signature + durable_ref` 的多 lane item 共享该 identity，但只有主 Agent 的显式 `record-occurrence` 调用能修改 `agent-frictions.md`。`promoted` 必须同时形成该 durable entry 或用户确认的 follow-up final-form，`resolved` 必须关联已有 durable fix 或验证锚点。
+- `save-context` 在会话证据仍可用时结算当前 scope 的 objective events，但不成为 event owner。独立 audit 的结果由显式 follow-up 结算；promoted `global_friction` settlement 必须写入 normalized signature，helper 从可信 receipt 派生唯一的 `thread_id + project_cwd` occurrence，同一 settlement 内指向相同 `signature + durable_ref` 的多 lane item 共享该 identity，但只有主 Agent 的显式 `record-occurrence` 调用能写入摩擦登记。`promoted` 必须同时形成该 durable entry 或用户确认的 follow-up final-form，`resolved` 必须关联已有 durable fix 或验证锚点。
 
 ## Relationships / Source Of Truth
 
@@ -64,7 +72,7 @@ v0 产生 `task_aborted`、`patch_failure` 和 `repeated_file_edit_candidate`。
 - [`scripts/save_context_audit_rs.py`](../../scripts/save_context_audit_rs.py)：异步审计 workspace 的 dispatch、settlement/discard、归档打包、只读 inventory 与授权后回收事实源；[`scripts/test_save_context_audit_rs.py`](../../scripts/test_save_context_audit_rs.py) 提供独立回归 oracle。
 - `skills/save-context`、`skills/load-context` 和 `skills/loop-ledger` 只拥有各自入口的调用与人机边界，不复制事件实现。
 - `~/.ai/frictions/` 是本机运行态，不进入 Git，也不反向定义 durable 架构规则。
-- `record-occurrence` 在 inbox 同目录的 `<inbox-name>.lock` 上持有旁路锁，覆盖完整读改写事务，避免并发登记丢失 occurrence；锁文件保留以稳定锁身份，原子替换只负责完整写入。既有记录含重复 identity 时拒绝写入。
+- 摩擦登记的所有写入在 `~/.ai/frictions/frictions.lock` 上持有旁路锁，覆盖完整读改写事务，避免并发登记重复或丢失出现记录；锁文件保留以稳定锁身份。既有记录含重复 signature、重复出现身份或指向未知 signature 的出现记录时拒绝读写。
 
 ## Retention
 
@@ -84,7 +92,7 @@ v0 产生 `task_aborted`、`patch_failure` 和 `repeated_file_edit_candidate`。
 - Event 文件是唯一记录体；JSONL 用于交换与 rollup，不复制会话正文。
 - workflow 入口调用同一 CLI，不各自解析 rollout 或维护第二套 schema。
 - Context 保持恢复索引职责；event ownership 存在 event store，以 route identity 查询。
-- 不自动 promotion、不自动修改 durable rules、不自动删除；`save-context` 负责为语义结算形成对应 durable 产物或明确补证条件。Occurrence identity 和计数是确定性写入：语义层选择 signature，脚本只验证可信 source、去重并计算 `复现 = distinct occurrence - 1`。
+- 不自动 promotion、不自动修改 durable rules、不自动删除；`save-context` 负责为语义结算形成对应 durable 产物或明确补证条件。Occurrence identity 和计数是确定性写入：语义层选择 signature，脚本只验证可信 source、去重，出现次数等于不同会话的出现行数。
 
 ## Change Guidance
 

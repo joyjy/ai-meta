@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Collect and manage objective agent-friction events.
+"""Collect objective agent-friction events and keep the friction register.
 
 The collector deliberately reads only structured Codex rollout metadata. It
 never persists user/assistant messages, tool inputs, or tool output bodies.
+The register is two JSONL files under the root: `frictions.jsonl` (one line
+per friction, current state) and `occurrences.jsonl` (append-only, one line
+per session that hit a friction).
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ import fcntl
 import hashlib
 import json
 import os
-import re
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -25,8 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cli_usage  # noqa: E402
 
 CLI = "agent-frictions"
-COMMANDS = ["collect", "checkpoint", "claim", "list", "open-summary", "record-occurrence",
-            "status", "settle", "cleanup", "usage"]
+COMMANDS = ["add", "hit", "update", "list", "show", "render", "record-occurrence",
+            "collect", "checkpoint", "claim", "events", "status", "settle", "cleanup", "usage"]
 
 SCHEMA_VERSION = "agent.friction.event.v0"
 SETTLED = {"promoted", "resolved", "ignored"}
@@ -69,10 +72,6 @@ def canonical_event_id(source_kind: str, source_id: str, event_type: str,
 
 def default_root() -> Path:
     return Path.home() / ".ai" / "frictions"
-
-
-def default_inbox() -> Path:
-    return Path.home() / ".ai" / "agent-frictions.md"
 
 
 def locate_rollout(codex_home: Path, rollout: str | None,
@@ -524,73 +523,262 @@ def list_events(root: Path, owner_spec: str | None,
     }
 
 
-def open_summary(inbox: Path, limit: int) -> dict[str, Any]:
-    if limit < 1 or limit > 50:
-        raise ValueError("--limit must be between 1 and 50")
+ENTRY_SCHEMA = "agent.friction.entry.v1"
+OCCURRENCE_SCHEMA = "agent.friction.occurrence.v1"
+STATUSES = ("open", "frozen", "resolved", "ignored")
+# The writer's own session; each client exports its id to shell commands it runs.
+CLIENT_SESSION_ENV = (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"),
+                      ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"))
+CLIENTS = tuple(client for client, _ in CLIENT_SESSION_ENV)
+ENTRY_TEXT_FIELDS = ("title", "scene", "obstacle", "fallback", "impact", "fix")
+EXTRA_TEXT_FIELDS = ("freeze_reason", "revisit_trigger", "resolution")
+REF_PREFIX = "agent-frictions:"  # durable_ref of a promoted global friction: agent-frictions:<signature>
 
-    entries: list[dict[str, Any]] = []
-    in_open = False
-    current: dict[str, Any] | None = None
-    for line in inbox.read_text(encoding="utf-8").splitlines():
-        if line == "## Open":
-            in_open = True
-            continue
-        if in_open and line.startswith("## "):
-            break
-        if not in_open:
-            continue
-        if line.startswith("### "):
-            if current:
-                entries.append(current)
-            current = {"title": line.removeprefix("### ").strip()}
-            continue
-        if current is None:
-            continue
-        if line.startswith("- Signature："):
-            current["signature"] = line.removeprefix("- Signature：").strip()
-        elif line.startswith("- Occurrence："):
-            current["bound_occurrence_count"] = int(
-                current.get("bound_occurrence_count", 0)
-            ) + 1
-        elif line.startswith("- 复现："):
-            match = re.match(r"^- 复现：\+?(\d+)", line)
-            if not match:
-                raise ValueError(f"invalid recurrence line: {line}")
-            current["recurrence"] = int(match.group(1))
-        elif line.startswith("- 障碍："):
-            summary = line.removeprefix("- 障碍：").strip()
-            first_sentence, separator, _ = summary.partition("。")
-            if separator and len(first_sentence) < 160:
-                current["summary"] = first_sentence + separator
-            elif len(summary) > 160:
-                current["summary"] = summary[:159].rstrip() + "…"
-            else:
-                current["summary"] = summary
-    if current:
-        entries.append(current)
 
-    visible = [
-        entry for entry in entries
-        if entry.get("signature") and entry.get("summary")
-    ][:limit]
-    for entry in visible:
-        recurrence = int(entry.get("recurrence", 0))
-        occurrence_count = recurrence + 1
-        bound_count = int(entry.pop("bound_occurrence_count", 0))
-        entry["recurrence"] = recurrence
-        entry["occurrence_count"] = occurrence_count
-        if bound_count == occurrence_count:
-            entry["identity_status"] = "bound"
-        elif bound_count == 0:
-            entry["identity_status"] = "legacy_unbound"
-        else:
-            entry["identity_status"] = "incomplete"
-    return {
-        "open_count": len(entries),
-        "shown": len(visible),
-        "limit": limit,
-        "entries": visible,
-    }
+def store_paths(root: Path) -> tuple[Path, Path]:
+    return root / "frictions.jsonl", root / "occurrences.jsonl"
+
+
+def jsonl_line(row: dict[str, Any]) -> str:
+    return json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def read_jsonl(path: Path, schema: str) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"{path}:{number}: invalid JSON") from error
+        if not isinstance(row, dict) or row.get("schema") != schema:
+            raise ValueError(f"{path}:{number}: not a {schema} record")
+        rows.append(row)
+    return rows
+
+
+def occurrence_identity(row: dict[str, Any]) -> tuple[Any, ...] | None:
+    """Repeated registration from the same session and project counts once; migrated rows have no session."""
+    if not row.get("session"):
+        return None
+    return row["signature"], row.get("client"), row["session"], row.get("project")
+
+
+def load_store(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    entries_path, occurrences_path = store_paths(root)
+    entries = read_jsonl(entries_path, ENTRY_SCHEMA)
+    occurrences = read_jsonl(occurrences_path, OCCURRENCE_SCHEMA)
+    signatures = [entry.get("signature") for entry in entries]
+    if not all(isinstance(value, str) and value for value in signatures):
+        raise ValueError(f"{entries_path}: every friction needs a signature")
+    duplicates = sorted({value for value in signatures if signatures.count(value) > 1})
+    if duplicates:
+        raise ValueError(f"{entries_path}: duplicate signatures {duplicates}")
+    known = set(signatures)
+    orphans = sorted({row.get("signature") for row in occurrences} - known)
+    if orphans:
+        raise ValueError(f"{occurrences_path}: occurrences for unknown signatures {orphans}")
+    identities = [key for key in map(occurrence_identity, occurrences) if key]
+    if len(identities) != len(set(identities)):
+        raise ValueError(f"{occurrences_path}: duplicate occurrence identities")
+    return entries, occurrences
+
+
+class store_lock:
+    """Hold one sidecar lock over every read-modify-write of the friction store."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / "frictions.lock"
+
+    def __enter__(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = self.path.open("a")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+
+    def __exit__(self, *_: Any) -> None:
+        self.handle.close()
+
+
+def write_entries(root: Path, entries: list[dict[str, Any]]) -> None:
+    path = store_paths(root)[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.touch(mode=0o600)
+    atomic_write_text(path, "".join(jsonl_line(entry) for entry in entries))
+
+
+def append_occurrence(root: Path, row: dict[str, Any]) -> None:
+    path = store_paths(root)[1]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(jsonl_line(row))
+
+
+def find_entry(entries: list[dict[str, Any]], signature: str) -> dict[str, Any]:
+    for entry in entries:
+        if entry["signature"] == signature:
+            return entry
+    raise ValueError(f"no friction with signature {signature}; search with `list --status all` or use `add`")
+
+
+def session_identity(client: str | None, session: str | None) -> tuple[str, str]:
+    if client or session:
+        if not (client and session):
+            raise ValueError("pass --client and --session together")
+        return client, session
+    found = [(name, os.environ[variable]) for name, variable in CLIENT_SESSION_ENV
+             if os.environ.get(variable)]
+    if len(found) != 1:
+        names = ", ".join(variable for _, variable in CLIENT_SESSION_ENV)
+        reason = "no session id" if not found else f"several session ids ({', '.join(n for n, _ in found)})"
+        raise ValueError(f"{reason} in {names}; pass --client and --session")
+    return found[0]
+
+
+def project_root(path: str) -> str:
+    """One project, one identity: the git top level when there is one, else the resolved directory.
+
+    Self-registration from a subdirectory and the audit's thread cwd must name the same project.
+    """
+    resolved = Path(path).expanduser().resolve()
+    try:
+        top = subprocess.run(["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return str(resolved)
+    return str(Path(top.stdout.strip()).resolve()) if top.returncode == 0 and top.stdout.strip() else str(resolved)
+
+
+def occurrence_row(signature: str, client: str | None, session: str | None, project: str | None,
+                   via: str, now: datetime, evidence: str | None = None) -> dict[str, Any]:
+    row = {"schema": OCCURRENCE_SCHEMA, "signature": signature, "client": client, "session": session,
+           "project": project_root(project) if project else None, "at": isoformat(now), "via": via}
+    if evidence:
+        row["evidence"] = evidence
+    return row
+
+
+def count_of(occurrences: list[dict[str, Any]], signature: str) -> int:
+    return sum(row["signature"] == signature for row in occurrences)
+
+
+def add_entry(root: Path, fields: dict[str, str], project: str, identity: tuple[str, str] | None,
+              now: datetime) -> dict[str, Any]:
+    signature = fields["signature"].strip()
+    if not signature or "\n" in signature:
+        raise ValueError("signature must be one non-empty line")
+    missing = [name for name in ENTRY_TEXT_FIELDS if not (fields.get(name) or "").strip()]
+    if missing:
+        raise ValueError(f"missing fields: {', '.join(missing)}")
+    with store_lock(root):
+        entries, occurrences = load_store(root)
+        if any(entry["signature"] == signature for entry in entries):
+            raise ValueError(f"friction {signature} exists; record this occurrence with `hit`")
+        entry = {"schema": ENTRY_SCHEMA, "signature": signature, "created": now.astimezone().date().isoformat(),
+                 "status": "open", **{name: fields[name].strip() for name in ENTRY_TEXT_FIELDS},
+                 "updated_at": isoformat(now)}
+        write_entries(root, entries + [entry])
+        if identity:
+            append_occurrence(root, occurrence_row(signature, *identity, project, "self", now))
+    return {"signature": signature, "created": True, "occurrence_count": 1 if identity else 0}
+
+
+def record_hit(root: Path, signature: str, client: str, session: str, project: str, via: str,
+               now: datetime, evidence: str | None = None) -> dict[str, Any]:
+    with store_lock(root):
+        entries, occurrences = load_store(root)
+        entry = find_entry(entries, signature)
+        row = occurrence_row(signature, client, session, project, via, now, evidence)
+        if occurrence_identity(row) in {occurrence_identity(item) for item in occurrences}:
+            return {"signature": signature, "updated": False,
+                    "occurrence_count": count_of(occurrences, signature)}
+        if entry["status"] != "open":
+            raise ValueError(f"friction {signature} is {entry['status']}; reopen it with "
+                             "`update --status open` before recording, or add a new signature")
+        append_occurrence(root, row)
+    return {"signature": signature, "updated": True, "occurrence_count": count_of(occurrences, signature) + 1}
+
+
+def update_entry(root: Path, signature: str, changes: dict[str, str | None], note: str | None,
+                 now: datetime) -> dict[str, Any]:
+    changes = {name: value.strip() for name, value in changes.items() if value is not None}
+    if not changes and not note:
+        raise ValueError("nothing to update")
+    with store_lock(root):
+        entries, _ = load_store(root)
+        entry = find_entry(entries, signature)
+        entry.update(changes)
+        if note:
+            entry.setdefault("notes", []).append({"date": now.astimezone().date().isoformat(), "text": note.strip()})
+            changes["notes"] = note
+        status = entry.get("status")
+        if status not in STATUSES:
+            raise ValueError(f"status must be one of {', '.join(STATUSES)}")
+        if status == "frozen" and not (entry.get("freeze_reason") and entry.get("revisit_trigger")):
+            raise ValueError("a frozen friction needs --freeze-reason and --revisit-trigger")
+        if status in ("resolved", "ignored") and not entry.get("resolution"):
+            raise ValueError(f"a {status} friction needs --resolution (the durable fix, or why it is not one)")
+        entry["updated_at"] = isoformat(now)
+        write_entries(root, entries)
+    return {"signature": signature, "status": entry["status"], "updated": sorted(changes)}
+
+
+def first_sentence(text: str, limit: int = 160) -> str:
+    head, separator, _ = text.partition("。")
+    if separator and len(head) < limit:
+        return head + separator
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def list_entries(root: Path, status: str, limit: int) -> dict[str, Any]:
+    if limit < 1 or limit > 200:
+        raise ValueError("--limit must be between 1 and 200")
+    entries, occurrences = load_store(root)
+    selected = [entry for entry in entries if status == "all" or entry["status"] == status]
+    rows = []
+    for entry in selected[:limit]:
+        own = [row for row in occurrences if row["signature"] == entry["signature"]]
+        rows.append({"signature": entry["signature"], "title": entry["title"], "status": entry["status"],
+                     "created": entry["created"], "occurrence_count": len(own),
+                     "clients": sorted({row["client"] for row in own if row.get("client")}),
+                     "last_at": max((row["at"] for row in own), default=None),
+                     "summary": first_sentence(entry["obstacle"])})
+    return {"status": status, "count": len(selected), "shown": len(rows),
+            "by_status": dict(sorted(Counter(entry["status"] for entry in entries).items())), "frictions": rows}
+
+
+def show_entry(root: Path, signature: str) -> dict[str, Any]:
+    entries, occurrences = load_store(root)
+    own = [row for row in occurrences if row["signature"] == signature]
+    return {"friction": find_entry(entries, signature), "occurrence_count": len(own), "occurrences": own}
+
+
+RENDER_LABELS = (("scene", "场景"), ("obstacle", "障碍"), ("fallback", "fallback"), ("impact", "影响"),
+                 ("fix", "改善方向"), ("freeze_reason", "freeze 原因"), ("revisit_trigger", "重评触发"),
+                 ("resolution", "结论"))
+
+
+def render_entries(root: Path, status: str) -> str:
+    """Markdown reading view; the JSONL store stays the only source of truth."""
+    entries, occurrences = load_store(root)
+    lines = ["# Agent Frictions", ""]
+    for entry in entries:
+        if status != "all" and entry["status"] != status:
+            continue
+        own = [row for row in occurrences if row["signature"] == entry["signature"]]
+        lines += [f"### {entry['created']} {entry['title']}", f"- Signature：{entry['signature']}"]
+        lines += [f"- {label}：{entry[name]}" for name, label in RENDER_LABELS if entry.get(name)]
+        for label, text in (entry.get("extra") or {}).items():
+            lines.append(f"- {label}：{text}")
+        lines += [f"- {note.get('label') or '备注'}（{note['date']}）：{note['text']}" for note in entry.get("notes") or []]
+        sources = Counter(row.get("client") or row["via"] for row in own)
+        lines.append(f"- 出现：{len(own)} 次（{'、'.join(f'{name} {count}' for name, count in sorted(sources.items()))}）"
+                     if own else "- 出现：0 次")
+        lines += [f"- 状态：{entry['status']}", ""]
+    return "\n".join(lines)
 
 
 def codex_thread_project_occurrence_key(thread_id: str, project_cwd: str) -> str:
@@ -604,7 +792,7 @@ def codex_thread_project_occurrence_key(thread_id: str, project_cwd: str) -> str
 
 
 def promoted_occurrence(settlement_path: Path,
-                        signature: str) -> tuple[str, dict[str, str], str]:
+                        signature: str) -> tuple[dict[str, str], str]:
     settlement = json.loads(settlement_path.read_text(encoding="utf-8"))
     if not isinstance(settlement, dict) or settlement.get(
             "schema") != "save-context.audit-settlement.v1":
@@ -625,14 +813,11 @@ def promoted_occurrence(settlement_path: Path,
         raise ValueError(
             f"no promoted global friction matches signature {signature}"
         )
-    durable_refs = [item.get("durable_ref") for item in matches]
-    if not all(isinstance(ref, str) and ref for ref in durable_refs) or len(
-        set(durable_refs)
-    ) != 1:
-        raise ValueError(
-            f"promoted items for {signature} do not share one durable_ref"
-        )
-    durable_ref = durable_refs[0]
+    expected_ref = REF_PREFIX + signature
+    # settle enforces this ref now; the check also stops replaying settlements made before the
+    # JSONL migration, whose occurrences are already counted in the migrated rows.
+    if any(item.get("durable_ref") != expected_ref for item in matches):
+        raise ValueError(f"promoted items for {signature} must use durable_ref {expected_ref}")
     occurrence = settlement.get("occurrence")
     audit_id = settlement.get("audit_id")
     if not isinstance(occurrence, dict) or not all(
@@ -649,163 +834,14 @@ def promoted_occurrence(settlement_path: Path,
         raise ValueError("promoted occurrence key does not match its identity")
     if not isinstance(audit_id, str) or not audit_id:
         raise ValueError("settlement is missing audit_id")
-    return durable_ref, occurrence, audit_id
+    return occurrence, audit_id
 
 
-def open_entry_bounds(lines: list[str], signature: str) -> tuple[int, int]:
-    try:
-        open_start = lines.index("## Open") + 1
-    except ValueError as error:
-        raise ValueError("friction inbox is missing ## Open") from error
-    open_end = next(
-        (index for index in range(open_start, len(lines))
-         if lines[index].startswith("## ")),
-        len(lines),
-    )
-    starts = [
-        index for index in range(open_start, open_end)
-        if lines[index].startswith("### ")
-    ]
-    matches: list[tuple[int, int]] = []
-    for offset, start in enumerate(starts):
-        end = starts[offset + 1] if offset + 1 < len(starts) else open_end
-        if f"- Signature：{signature}" in lines[start:end]:
-            matches.append((start, end))
-    if len(matches) != 1:
-        raise ValueError(
-            f"expected one Open friction with signature {signature}, found {len(matches)}"
-        )
-    return matches[0]
-
-
-def occurrence_payload(line: str) -> dict[str, str]:
-    prefix = "- Occurrence："
-    try:
-        payload = json.loads(line.removeprefix(prefix))
-    except json.JSONDecodeError as error:
-        raise ValueError(f"invalid occurrence line: {line}") from error
-    if not isinstance(payload, dict) or not all(
-        isinstance(payload.get(field), str) and payload[field]
-        for field in ("key", "thread_id", "project_cwd", "evidence")
-    ):
-        raise ValueError(f"incomplete occurrence line: {line}")
-    expected_key = codex_thread_project_occurrence_key(
-        payload["thread_id"], payload["project_cwd"]
-    )
-    if payload["key"] != expected_key:
-        raise ValueError(f"occurrence key does not match its identity: {line}")
-    return payload
-
-
-def record_occurrence(inbox: Path, settlement_path: Path,
-                      signature: str, initialize: bool = False) -> dict[str, Any]:
-    inbox = inbox.resolve()
-    # Lock a stable sidecar: atomic replacement changes the inbox inode.
-    with inbox.with_name(inbox.name + ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return _record_occurrence_locked(inbox, settlement_path, signature, initialize)
-
-
-def _record_occurrence_locked(inbox: Path, settlement_path: Path,
-                             signature: str, initialize: bool) -> dict[str, Any]:
-    durable_ref, occurrence, audit_id = promoted_occurrence(
-        settlement_path.resolve(), signature)
-    durable_path, separator, _ = durable_ref.rpartition("#")
-    if not separator or Path(durable_path).expanduser().resolve() != inbox.resolve():
-        raise ValueError(
-            f"promoted occurrence durable_ref does not target inbox: {durable_ref}"
-        )
-
-    original = inbox.read_text(encoding="utf-8")
-    lines = original.splitlines()
-    start, end = open_entry_bounds(lines, signature)
-    occurrence_lines = [
-        line for line in lines[start:end] if line.startswith("- Occurrence：")
-    ]
-    occurrences = [occurrence_payload(line) for line in occurrence_lines]
-    existing_keys = {item["key"] for item in occurrences}
-    if len(existing_keys) != len(occurrences):
-        raise ValueError(f"duplicate occurrence identities for signature {signature}")
-    recurrence_indexes = [
-        index for index in range(start, end)
-        if lines[index].startswith("- 复现：")
-    ]
-    if len(recurrence_indexes) > 1:
-        raise ValueError(f"multiple recurrence lines for signature {signature}")
-    if recurrence_indexes:
-        match = re.match(r"^- 复现：\+?(\d+)", lines[recurrence_indexes[0]])
-        if not match:
-            raise ValueError(
-                f"invalid recurrence line for signature {signature}"
-            )
-        if not occurrences:
-            raise ValueError(
-                f"legacy recurrence for {signature} has no occurrence identities"
-            )
-        if int(match.group(1)) != len(occurrences) - 1:
-            raise ValueError(
-                f"recurrence count does not match occurrence identities for {signature}"
-            )
-    if occurrence["key"] in existing_keys:
-        return {
-            "signature": signature,
-            "occurrence_key": occurrence["key"],
-            "occurrence_count": len(occurrences),
-            "recurrence": max(len(occurrences) - 1, 0),
-            "updated": False,
-        }
-    if not occurrences and not initialize:
-        raise ValueError(
-            f"friction {signature} has no occurrence identity; migrate it or use "
-            "--initialize only when creating a new entry"
-        )
-    if occurrences and initialize:
-        raise ValueError(
-            f"--initialize is only valid for a new friction occurrence history: {signature}"
-        )
-
-    payload = {
-        "key": occurrence["key"],
-        "thread_id": occurrence["thread_id"],
-        "project_cwd": occurrence["project_cwd"],
-        "evidence": f"save-context-audit:{audit_id}",
-    }
-    occurrence_line = "- Occurrence：" + json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    insert_at = recurrence_indexes[0] if recurrence_indexes else next(
-        (index for index in range(start, end)
-         if lines[index].startswith("- 状态：")),
-        end,
-    )
-    lines.insert(insert_at, occurrence_line)
-    occurrence_count = len(occurrences) + 1
-    recurrence = occurrence_count - 1
-    if recurrence:
-        recurrence_line = (
-            f"- 复现：+{recurrence}（最近：save-context-audit:{audit_id}）"
-        )
-        recurrence_index = next(
-            (index for index in range(start, end + 1)
-             if lines[index].startswith("- 复现：")),
-            None,
-        )
-        if recurrence_index is None:
-            status_index = next(
-                (index for index in range(start, end + 1)
-                 if lines[index].startswith("- 状态：")),
-                end + 1,
-            )
-            lines.insert(status_index, recurrence_line)
-        else:
-            lines[recurrence_index] = recurrence_line
-    atomic_write_text(inbox, "\n".join(lines) + ("\n" if original.endswith("\n") else ""))
-    return {
-        "signature": signature,
-        "occurrence_key": occurrence["key"],
-        "occurrence_count": occurrence_count,
-        "recurrence": recurrence,
-        "updated": True,
-    }
+def record_occurrence(root: Path, settlement_path: Path, signature: str, now: datetime) -> dict[str, Any]:
+    """Record the Codex session behind a settled audit as one occurrence of a promoted friction."""
+    occurrence, audit_id = promoted_occurrence(settlement_path.resolve(), signature)
+    return record_hit(root, signature, "codex", occurrence["thread_id"], occurrence["project_cwd"], "audit",
+                      now, f"save-context-audit:{audit_id}")
 
 
 def status_events(root: Path, owner_spec: str) -> dict[str, Any]:
@@ -1013,7 +1049,7 @@ def print_json(data: dict[str, Any]) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Collect and manage objective agent-friction events")
+        description="Keep the agent friction register and collect objective friction events")
     parser.add_argument("--root", type=Path, default=default_root())
     parser.add_argument("--ai-home", type=Path, default=Path.home() / ".ai")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1034,7 +1070,44 @@ def build_parser() -> argparse.ArgumentParser:
     claim_parser.add_argument("--from-owner", required=True)
     claim_parser.add_argument("--contract", required=True)
 
-    list_parser = subparsers.add_parser("list")
+    def identity_args(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument("--client", choices=CLIENTS,
+                         help="with --session; default: detected from the client's session env")
+        sub.add_argument("--session")
+        sub.add_argument("--project", default=os.getcwd(),
+                         help="project directory, stored as its git top level (default: cwd)")
+
+    add_parser = subparsers.add_parser("add", help="register a new friction and this session's occurrence")
+    add_parser.add_argument("--signature", required=True)
+    for name in ENTRY_TEXT_FIELDS:
+        add_parser.add_argument(f"--{name}", required=True)
+    identity_args(add_parser)
+    add_parser.add_argument("--no-occurrence", action="store_true",
+                            help="create the entry only; an audit settlement records its occurrence")
+
+    hit_parser = subparsers.add_parser("hit", help="record that this session hit an existing friction")
+    hit_parser.add_argument("--signature", required=True)
+    identity_args(hit_parser)
+    hit_parser.add_argument("--evidence")
+
+    update_parser = subparsers.add_parser("update", help="change a friction's status or text")
+    update_parser.add_argument("--signature", required=True)
+    update_parser.add_argument("--status", choices=STATUSES)
+    for name in ENTRY_TEXT_FIELDS + EXTRA_TEXT_FIELDS:
+        update_parser.add_argument(f"--{name.replace('_', '-')}", dest=name)
+    update_parser.add_argument("--note", help="append a dated maintenance note (triage, verification, progress)")
+
+    frictions_parser = subparsers.add_parser("list", help="one line per friction")
+    frictions_parser.add_argument("--status", choices=STATUSES + ("all",), default="open")
+    frictions_parser.add_argument("--limit", type=int, default=50)
+
+    show_parser = subparsers.add_parser("show", help="one friction with its occurrences")
+    show_parser.add_argument("signature")
+
+    render_parser = subparsers.add_parser("render", help="print a Markdown reading view")
+    render_parser.add_argument("--status", choices=STATUSES + ("all",), default="open")
+
+    list_parser = subparsers.add_parser("events", help="objective collector events")
     list_parser.add_argument("--owner")
     list_parser.add_argument("--lifecycle", action="append", default=[])
     list_parser.add_argument("--source-id", "--thread-id", dest="source_id")
@@ -1042,15 +1115,10 @@ def build_parser() -> argparse.ArgumentParser:
                              help="events to print (newest month buckets); default 20")
     list_parser.add_argument("--all", action="store_true", help="print every matching event")
 
-    summary_parser = subparsers.add_parser("open-summary")
-    summary_parser.add_argument("--inbox", type=Path, default=default_inbox())
-    summary_parser.add_argument("--limit", type=int, default=8)
-
-    record_parser = subparsers.add_parser("record-occurrence")
-    record_parser.add_argument("--inbox", type=Path, default=default_inbox())
+    record_parser = subparsers.add_parser(
+        "record-occurrence", help="record the Codex session of a settled audit for a promoted friction")
     record_parser.add_argument("--settlement", type=Path, required=True)
     record_parser.add_argument("--signature", required=True)
-    record_parser.add_argument("--initialize", action="store_true")
 
     status_parser = subparsers.add_parser("status")
     status_parser.add_argument("--owner", required=True)
@@ -1110,15 +1178,30 @@ def run_parsed(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int
             result = checkpoint(args.root, args.event_id, args.owner, now)
         elif args.command == "claim":
             result = claim(args.root, args.from_owner, args.contract, now)
+        elif args.command == "add":
+            identity = None if args.no_occurrence else session_identity(args.client, args.session)
+            result = add_entry(args.root, vars(args), args.project, identity, now)
+        elif args.command == "hit":
+            client, session = session_identity(args.client, args.session)
+            result = record_hit(args.root, args.signature, client, session, args.project, "self", now,
+                                args.evidence)
+        elif args.command == "update":
+            result = update_entry(args.root, args.signature, {
+                name: getattr(args, name) for name in ("status",) + ENTRY_TEXT_FIELDS + EXTRA_TEXT_FIELDS
+            }, args.note, now)
         elif args.command == "list":
+            result = list_entries(args.root, args.status, args.limit)
+        elif args.command == "show":
+            result = show_entry(args.root, args.signature)
+        elif args.command == "render":
+            print(render_entries(args.root, args.status))
+            return 0
+        elif args.command == "events":
             result = list_events(args.root, args.owner, set(args.lifecycle or
                                                             []), args.source_id,
                                  None if args.all else max(args.limit, 0))
-        elif args.command == "open-summary":
-            result = open_summary(args.inbox, args.limit)
         elif args.command == "record-occurrence":
-            result = record_occurrence(args.inbox, args.settlement,
-                                       args.signature, args.initialize)
+            result = record_occurrence(args.root, args.settlement, args.signature, now)
         elif args.command == "status":
             result = status_events(args.root, args.owner)
         elif args.command == "settle":

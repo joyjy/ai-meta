@@ -45,6 +45,8 @@
 
 创建后回读目标项目身份及两项 MR 选项。回读失败会报告 MR 已创建，禁止重复创建。项目 setting lint 不替代此项核验。`--dry-run` 保持离线，仅预览命令，项目默认值在实际执行时解析。
 
+创建和更新都在回读后检查 MR 的 `squash`。值为 false 时，helper 在 stderr 和结果的 `warnings` 中给出打开命令，退出码不变。l1/l2 的 MR 要 squash 合并，项目默认值为 `default_off` 时会出现这个提示。创建时调用方显式传 `--squash-before-merge=false`，不提示。
+
 ### `gitlab-ci`
 
 源码：[`../gitlab-ci`](../gitlab-ci)
@@ -53,24 +55,28 @@
 - `gitlab-ci get <pipeline-id> [--with-job-details]`
 - `gitlab-ci get --mr <iid-or-url> [-R <repo>] [--with-job-details]`
 - `gitlab-ci get --sha <full-sha> -R <repo> [--with-job-details]`
-- `gitlab-ci wait <pipeline-id> -R <repo> [--timeout 900] [--interval 10]`
+- `gitlab-ci wait <pipeline-id> -R <repo> [--timeout 900] [--interval 10] [--fail-fast]`
 - `gitlab-ci wait --mr <iid-or-url> [-R <repo>]`
 - `gitlab-ci wait --sha <full-sha> -R <repo>`
 - `gitlab-ci usage`
 - `gitlab-ci trace <job-id-or-name> [--pipeline-id <id>]`
 - `gitlab-ci lint --merged --ref <branch> [--include-jobs]`
 
+`wait` 会阻塞当前回合，只在用户要求当场等结果时使用；跟到终态默认走 tool-routes「GitLab Pipeline 异步接续」（RS）。
+
 查询默认使用非交互 JSON 输出。需要检查映射而不执行网络请求时，在子命令前传 `--print-command`。
+
+`wait` 遇到 TLS 握手超时、I/O 超时、连接重置、临时 DNS 失败或 HTTP 5xx 时，对同一读取最多重试 2 次。重试使用现有 `--interval`，并计入总超时。权限错误和其他读取错误立即返回。重试不改变已选流水线，也不重试写操作。
 
 流水线 ID、`--mr`、`--sha` 三选一。MR IID 和 SHA 要求显式 `-R`。MR URL 自带项目，禁止同时传 `-R`。SHA 必须完整，选择该 SHA 下 ID 最大的流水线。MR 使用 API 的 `head_pipeline`，保留流水线实际所属项目。
 
 MR head pipeline 的 SHA 必须匹配 MR head。合并结果流水线若使用合成 SHA，改用显式 pipeline ID。选择后固定 pipeline ID，不追随新流水线。尚无流水线时，返回明确错误，不等待创建。
 
-`wait` 是同步、有总时限的只读等待。总时限默认 900 秒，包含请求耗时和休眠。轮询默认间隔 10 秒。`manual` 立即返回，禁止当作成功。等待 MR 时会复查 MR SHA 和 head pipeline；变化时返回 `superseded`。长任务的异步接续与回传仍走 tool-routes 的 RS Pipeline 入口。
+`wait` 是同步、有总时限的只读等待。总时限默认 900 秒，包含请求耗时和休眠。轮询默认间隔 10 秒。`manual` 立即返回，禁止当作成功。等待 MR 时会复查 MR SHA 和 head pipeline；变化时返回 `superseded`。`--fail-fast` 在流水线未结束时每次轮询都读取作业，发现不允许失败的作业失败就返回 `outcome=job_failed`，`complete` 为 false，不再等其他作业。等待流水线时默认加上这个参数。长任务的异步接续与回传仍走 tool-routes 的 RS Pipeline 入口。
 
 选择器和 `wait` 输出 `GitLabPipelineResult@1`，供分析使用。`selection` 绑定输入和实际对象，`pipeline` 是最近观察值。`complete` 仅表示已观察到流水线终态，不表示通过。需要通过时，同时核对 `outcome=success` 与目标 SHA。作业摘要分页读取，只包含 jobs，不包含下游 bridge pipelines。结果允许摘录，禁止改写对象身份、状态或完整性。
 
-`get` 查询成功退出 0，不代表流水线通过。`wait` 退出码：0 表示成功，3 表示失败、取消、跳过或手工等待。4 表示 MR 已变化，124 表示超时，1 表示查询错误。参数错误退出 2。旧的直接查询保持原输出。选择器只输出 JSON，且不支持 `--print-command`。
+`get` 查询成功退出 0，不代表流水线通过。`wait` 退出码：0 表示成功，3 表示失败、取消、跳过、手工等待，或 `--fail-fast` 发现作业失败。4 表示 MR 已变化，124 表示超时，1 表示查询错误。参数错误退出 2。旧的直接查询保持原输出。选择器只输出 JSON，且不支持 `--print-command`。
 
 `usage` 复用本地统计，仅记录命令名、耗时和退出码。
 
@@ -88,7 +94,8 @@ API 依据：[Pipelines](https://docs.gitlab.com/api/pipelines/)、[Merge reques
 - `l2` 允许 0 人审批（无 All Members 规则也符合）；当项目 pipeline 列表确认为空时，不要求开启成功流水线门禁。已有 pipeline 或适用性未知时仍检查；查询失败不按无 CI 处理。`l1` 保持至少 1 人审批及成功流水线要求。
 - `gitlab.squash` 只在 `l1` / `l2` 使用，缺失时按 `default-on` 检查。没有 `index.md` 或未声明 `gitlab.flow` 时，不从其他文档或 remote namespace 推断。
 - 写回项目索引使用 `--write-index`；手动检查时显式传 `--flow` 和 `--squash`。
-- `--scan-branches` 分页检查既有分支，使用本工具的目标正则 `^(epic|feat|fix|test|doc|proposal)-`。扫描不依赖远端当前正则，可用于配置 push rule 前检查存量；不接受任意 RE2 表达式。默认分支按 [GitLab push rules](https://docs.gitlab.com/user/project/repository/push_rules/) 豁免。仅适用于 `l1` / `l2`，不能与 `--resolve-only` 合用。
+- `--scan-branches` 分页检查既有分支。标准正则为 `^(epic|feat|fix|test|doc|proposal)-`。配置检查和分支扫描共用项目级例外。GitLab 的 `example-org/idp/idp-app-service` 可以额外放行精确分支名 `integration-ontest`。
+- 扫描按工具定义的目标正则执行，可用于配置 push rule 前检查存量。默认分支按 [GitLab push rules](https://docs.gitlab.com/user/project/repository/push_rules/) 豁免。扫描仅适用于 `l1` / `l2`，且不能与 `--resolve-only` 合用。
 - 扫描 JSON 放在独立的 `branch_scan`，包含 repo、schema、complete、目标正则、默认分支、count 和 violations。settings 的 status / findings 及索引写回含义不变。发现违规分支时退出 1，查询失败或分页重复时退出 2，不输出完成结果。complete 只表示分页读完，不保证扫描期间远端没有变化。
 - `gitlab-project-lint usage` 输出本地调用统计；不记录参数值。
 - 修改 push rule（如 `branch_name_regex`）时先 `glab api projects/<id>/push_rule` 读取：已存在用 `PUT` 只改目标字段，不存在才 `POST`（已存在时 POST 返回 422）；写后复跑本 lint。

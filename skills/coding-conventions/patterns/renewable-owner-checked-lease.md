@@ -1,7 +1,7 @@
 ---
 type: Pattern
 title: 带 owner 校验与主动续期的分布式租约
-description: 当分布式锁库不提供可靠自动续期时，用唯一 owner、原子续期与释放、失锁停止和必要的 fencing 保护长任务。
+description: 按任务时限选择固定租约或续期。用唯一持有者、原子释放、失锁停止和必要的 fencing 保护副作用。
 resource: https://gitlab.example.com/example-org/amp/example-amp-service/-/merge_requests/100
 tags: [distributed-lock]
 ---
@@ -65,6 +65,41 @@ tags: [distributed-lock]
 - 观测：记录 acquire、renew、lease-lost、release、skip 和运行时长，能够区分“锁被占用”与“执行中途失锁”。
 
 TTL 和续期间隔不要依赖一个固定经验数字。它们需要覆盖单个不可中断执行单元、预期调度抖动和运行时暂停，同时保留足够的失锁检测窗口。任务无法拆成小于 TTL 的执行单元时，应提高 TTL、使用可靠 watchdog，或重新设计执行边界。
+
+### Reactor 中的 Redisson 固定租约
+
+短请求有明确的执行时限时，优先使用 `RLockReactive` 的固定租约。确认所有参与者连接同一个 Redis 实例或集群，并使用同一个逻辑库。独立的 Redis 实例只能在各自的范围内提供互斥。
+
+在 `Mono.defer` 内为每次订阅分配一个持有者编号。使用进程共享的 `AtomicLong` 分配 `long`，加锁和解锁显式传入同一个编号。Redisson 3.26.1 将客户端 UUID 与该编号组合成持有者标识。这样，同一事件循环线程服务多个请求时，每个订阅仍有独立的持有者。
+
+```java
+private static final AtomicLong LOCK_OWNER_IDS = new AtomicLong();
+
+Mono<Result> execute(String key, Duration wait, Duration lease, Duration deadline) {
+  return Mono.defer(() -> {
+    RLockReactive lock = redissonClient.reactive().getLock(key);
+    long ownerId = LOCK_OWNER_IDS.decrementAndGet();
+    Mono<Boolean> acquired = lock
+        .tryLock(wait.toMillis(), lease.toMillis(), TimeUnit.MILLISECONDS, ownerId)
+        .filter(Boolean.TRUE::equals)
+        .switchIfEmpty(Mono.error(new LockBusyException()));
+
+    return Mono.usingWhen(
+        acquired,
+        ignored -> runProtectedOperation().timeout(deadline),
+        ignored -> release(lock, ownerId),
+        (ignored, error) -> release(lock, ownerId),
+        ignored -> release(lock, ownerId));
+  });
+}
+```
+
+- 接入已有的锁竞争错误和业务操作。`release` 调用 `lock.unlock(ownerId)`。释放失败时记录原因，保留业务执行的结果。锁在租约到期后自动释放。
+- 分开设置等锁时间、持锁操作时限和租约。传入正数租约，覆盖持锁操作时限并留出释放时间。接口要求立即拒绝竞争时，使用 `wait=0`。如果接口有严格的等锁时限，再为获取阶段设置 Reactor 超时。如果获取锁的结果在取消后才返回，固定租约限制锁的占用时间。
+- 如果第三方已收到请求，本地取消或超时无法撤回该请求。需要保护后续写入时，在目标资源保留条件更新或 fencing。操作可能超过固定租约时，回到上面的续期判断。
+- 回归至少覆盖两种情况。同一客户端的两个持有者竞争同一锁时，只有一个进入受保护操作。完成、异常或取消后，等待方能获得锁。验证重点是持有者和释放时机，复用已有业务用例或真实 Redis 探针。
+
+车辆服务在订阅内分配编号，并通过 `usingWhen` 释放。`auth-api` 为 Challenge 请求显式传入随机 `long`，避免 WebFlux 线程复用导致重入。 [车辆服务锁](https://gitlab.example.com/example-org/iam/example-device-service/-/blob/94596bf83a54d1f3ee04a2f8c59631f24d8f7557/src/main/java/com/example/iam/config/RedisDistributedLock.java#L36) · [Challenge 锁](https://gitlab.example.com/example-org/idp/idp-auth-api/-/blob/cf86e779e4e732cc5baefc95a2af3965514c3653/src/main/java/com/example/idp/auth/service/impl/ChallengeServiceImpl.java#L254)
 
 ## Fencing Boundary
 

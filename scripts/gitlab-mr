@@ -150,7 +150,7 @@ def latest_version(project: str, iid: str, hostname: str) -> dict[str, Any]:
 
 def diff_paths(project: str, iid: str, hostname: str) -> list[dict[str, Any]]:
     try:
-        return glab_api(f"{project}/merge_requests/{iid}/diffs?per_page=100", hostname=hostname)
+        return glab_api_paginated(f"{project}/merge_requests/{iid}/diffs?per_page=100", hostname=hostname)
     except RuntimeError:
         changes = glab_api(f"{project}/merge_requests/{iid}/changes", hostname=hostname)
         return list(changes.get("changes") or [])
@@ -485,6 +485,19 @@ def project_merge_options(args: argparse.Namespace) -> tuple[dict[str, Any], dic
     return project, options
 
 
+def squash_warnings(mr: MrRef, readback: dict[str, Any]) -> list[str]:
+    """Warn on stderr and in the result when the MR will merge without squash."""
+
+    if readback.get("squash") is not False:
+        return []
+    host = f" --hostname {mr.hostname}" if mr.hostname else ""
+    message = (f"MR !{mr.iid} squash is off; l1/l2 flows merge with squash. Enable it with "
+               f"glab api{host} -X PUT {project_endpoint(mr.repo)}/merge_requests/{mr.iid} -f squash=true, "
+               "and check the project squash_option with gitlab-project-lint")
+    print(f"warning: {message}", file=sys.stderr)
+    return [message]
+
+
 def cmd_create(args: argparse.Namespace) -> int:
     cmd = ["glab", "mr", "create"]
     add_repo(cmd, args.repo or "", args.hostname or "")
@@ -539,8 +552,10 @@ def cmd_create(args: argparse.Namespace) -> int:
                 f"MR !{mr.iid} was created but {returned} readback differs from {expected}; do not retry creation")
     if protected:
         verify_description_readback(str(readback.get("description") or ""), protected)
+    warnings = [] if explicit.get("squash") is False else squash_warnings(mr, readback)
     print(json.dumps({"mr": mr.iid, "user_description_verified": bool(protected),
-                      "merge_options_verified": True, **options}, ensure_ascii=False))
+                      "merge_options_verified": True, **options,
+                      "squash_option": project.get("squash_option"), "warnings": warnings}, ensure_ascii=False))
     return 0
 
 
@@ -577,6 +592,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         raise RuntimeError("MR fields changed while preparing the update; rerun to avoid overwriting concurrent content")
     if all(str(latest.get(key) or "") == value for key, value in payload.items()):
         outcome = "unchanged"
+        readback = latest
     else:
         try:
             put_mr_json(project, mr.iid, payload, mr.hostname)
@@ -591,6 +607,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         "outcome": outcome, "verified_fields": list(payload),
         "user_description_verified": bool(args.description_file),
         "licloud_tail_preserved": bool(managed_tail),
+        "squash": readback.get("squash"), "warnings": squash_warnings(mr, readback),
     }, ensure_ascii=False))
     return 0
 

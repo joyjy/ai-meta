@@ -1,0 +1,3 @@
+#!/bin/bash
+# antigravity-statusline — Antigravity CLI status line; rendering lives in the sibling `statusline` (also linked into ~/.ai/scripts).
+exec "${0%/*}/statusline" antigravity

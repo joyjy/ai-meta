@@ -1,0 +1,126 @@
+#!/bin/bash
+# statusline <claude|antigravity> — status line for Claude Code and Antigravity CLI from their status JSON on stdin:
+# dir, git, model, effort, context, 5h/7d quota, cost. A segment is hidden when its field is missing or not a number.
+# Kept light because it runs on every refresh: one jq call renders all segments, git runs once, and the weekly
+# quota cache for agent-pulse is written with shell builtins plus one mv. It always exits 0.
+
+client=${1:-claude}
+
+# Line 1: directory. Line 2: every segment after git. Line 3: "<used%> <reset epoch|null> <now>" for the cache.
+{
+  IFS= read -r dir
+  IFS= read -r rest
+  IFS= read -r cache
+} < <(jq -r --arg client "$client" '
+  def num: if type == "number" then . elif type == "string" then (tonumber? // null) else null end;
+  def clean: tostring | gsub("[\r\n\u001b]+"; " ");
+  def dim(s): "\u001b[2m\(s)\u001b[0m";
+  def paint(c; s): "\u001b[\(c)m\(s)\u001b[0m";
+  # Percentage colored green < 50, yellow 50-80, red > 80.
+  def pct: round as $p | paint(if $p > 80 then 31 elif $p >= 50 then 33 else 32 end; "\($p)%");
+  def d1: (. * 10 | round) as $c | "\($c / 10 | floor).\($c % 10)";
+  def d2: (. * 100 | round) as $c | "\($c / 100 | floor).\($c % 100 | tostring | if length < 2 then "0" + . else . end)";
+  # Days until reset and the share of the week still usable per day: green at or above an even pace (100/7),
+  # yellow above half pace, red below. Under one day left: hours left and everything still usable.
+  def budget($used; $reset):
+    if $reset == null then "" else ($reset - now) as $left |
+      ([100 - $used, 0] | max) as $r |
+      if $left <= 0 then ""
+      elif $left >= 86400 then ($left / 86400) as $d | ($r / $d) as $p |
+        " " + dim("(剩\($d | d1)天 · 每天") + paint(if $p >= 100 / 7 then 32 elif $p >= 50 / 7 then 33 else 31 end;
+          "\($p + 0.5 | floor)%") + dim(")")
+      else ([($left / 3600 + 0.5 | floor), 1] | max) as $h |
+        " " + dim("(剩\($h)小时 · 可用") + paint(32; "\($r + 0.5 | floor)%") + dim(")")
+      end
+    end;
+  def limit($label; $used; $reset; $mode):
+    if $used == null then ""
+    else " \($label):" + ($used | pct) +
+      (if $mode == "budget" then budget($used; $reset)
+       elif $reset != null then " " + dim("(resets \($reset | floor | strflocaltime("%H:%M")))")
+       else "" end)
+    end;
+
+  # Antigravity quota buckets: third-party models use 3p-*, Gemini models gemini-*.
+  def agy_prefix:
+    ((.model.id // .model.display_name // "") | ascii_downcase) as $m |
+    if ($m != "" and ($m | test("gemini|orchestrator") | not) and ((.quota["3p-5h"] // .quota["3p-weekly"]) != null)) then "3p"
+    elif ((.quota["gemini-5h"] // .quota["gemini-weekly"]) != null) then "gemini"
+    elif ((.quota["3p-5h"] // .quota["3p-weekly"]) != null) then "3p"
+    else "" end;
+  def agy_used(b): if (b == null or b.disabled == true or (b.remaining_fraction | num) == null) then null
+    else ((1 - (b.remaining_fraction | num)) * 100) | if . < 0 then 0 elif . > 100 then 100 else . end end;
+  def agy_reset(b): if (b == null or b.disabled == true) then null
+    else ((b.reset_time // "") | if . == "" then null else (sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) end)
+      // ((b.reset_in_seconds | num) as $s | if $s == null then null else (now + $s | floor) end) end;
+
+  (if $client == "antigravity" then
+    (.model.effort // "" | clean) as $eff | agy_prefix as $pfx |
+    (if $pfx != "" then .quota[$pfx + "-5h"] else null end) as $b5 |
+    (if $pfx != "" then .quota[$pfx + "-weekly"] else null end) as $b7 |
+    {dir: (.workspace.current_dir // .cwd // ""),
+     model: (.model.display_name // "" | clean | if $eff != "" then sub(" \\(" + $eff + "\\)$"; ""; "i") else . end),
+     effort: $eff, cost: (.cost.total_usd | num),
+     q5: agy_used($b5), r5: agy_reset($b5), q7: agy_used($b7), r7: agy_reset($b7)}
+  else
+    {dir: (.workspace.current_dir // .cwd // ""), model: (.model.display_name // "" | clean),
+     effort: (.effort.level // "" | clean), cost: (.cost.total_cost_usd | num),
+     q5: (.rate_limits.five_hour.used_percentage | num), r5: (.rate_limits.five_hour.resets_at | num),
+     q7: (.rate_limits.seven_day.used_percentage | num), r7: (.rate_limits.seven_day.resets_at | num)}
+  end) as $f |
+  (.context_window.used_percentage | num) as $ctx |
+  (.context_window.total_input_tokens | num) as $tok |
+  (.context_window.context_window_size | num) as $size |
+
+  ($f.dir | clean),
+  ((if $f.model != "" then " " + dim($f.model) else "" end) +
+   (if $f.effort != "" then " " + paint(35; $f.effort) else "" end) +
+   (if $ctx == null then "" else " ctx:" + ($ctx | pct) +
+     (if $tok != null and $size != null and $size > 0
+      then " " + dim("(\($tok / 1000 | floor)k/\($size / 1000 | floor)k)") else "" end) end) +
+   limit("5h"; $f.q5; $f.r5; "time") + limit("7d"; $f.q7; $f.r7; "budget") +
+   (if $f.cost == null then "" else " " + dim("$" + ($f.cost | d2)) end)),
+  (if $f.q7 == null then ""
+   else "\([[$f.q7 | round, 0] | max, 100] | min) \($f.r7 | if . == null then "null" else floor end) \(now | floor)" end)
+' 2>/dev/null)
+
+if [ -n "$dir" ]; then
+  printf '\033[32m➜\033[0m \033[36m%s\033[0m' "${dir##*/}"
+  # One git call gives the branch (or detached commit) and whether tracked files changed.
+  branch= oid= dirty=
+  while IFS= read -r line; do
+    case $line in
+      '# branch.head '*) branch=${line#\# branch.head } ;;
+      '# branch.oid '*) oid=${line#\# branch.oid } ;;
+      '#'*) ;;
+      *) dirty=1 ;;
+    esac
+  done < <(git -C "$dir" --no-optional-locks status --porcelain=v2 --branch -uno 2>/dev/null)
+  [ "$branch" = '(detached)' ] && branch=${oid:0:7}
+  if [ -n "$branch" ]; then
+    printf ' \033[34mgit:(\033[31m%s\033[34m)\033[0m' "$branch"
+    [ -z "$dirty" ] || printf ' \033[33m✗\033[0m'
+  fi
+fi
+printf '%s' "$rest"
+
+# Weekly quota cache for agent-pulse (<client>-quota.json, schema beacon.<client>-quota.v1); an unchanged value
+# is rewritten at most once a minute.
+beacon="$HOME/Library/Application Support/agent-pulse/beacon"
+if [ -n "$cache" ] && [ -d "$beacon" ]; then
+  read -r used reset now <<<"$cache"
+  dst="$beacon/$client-quota.json"
+  prev=
+  [ -f "$dst" ] && IFS= read -r prev < "$dst"
+  pattern='"used_percent":([0-9]+).*"updated_at":([0-9]+)'
+  if ! { [[ $prev =~ $pattern ]] && [ "${BASH_REMATCH[1]}" = "$used" ] && [ $((now - BASH_REMATCH[2])) -lt 60 ]; }; then
+    tmp="$dst.new.$$"
+    if printf '{"schema":"beacon.%s-quota.v1","used_percent":%s,"reset_epoch":%s,"updated_at":%s}\n' \
+        "$client" "$used" "$reset" "$now" > "$tmp" 2>/dev/null; then
+      mv -f "$tmp" "$dst" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    else
+      rm -f "$tmp" 2>/dev/null
+    fi
+  fi
+fi
+exit 0

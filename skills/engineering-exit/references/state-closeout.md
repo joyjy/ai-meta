@@ -7,7 +7,7 @@ loop-ledger-bound 状态映射：本地已验证但禁止提交为 `commit_ready
 ## loop-ledger-artifacts
 
 - `~/.ai/loop/` 是 active area，没有 `active/` 子目录。检查新 `*.ll` segmented ledger，以及 legacy `*.json` 和匹配的 `.feedback.jsonl`。
-- 只选择通过 cwd、repo path、contract target、modified paths、task title，或当前 session/dispatch/WorkItem/handoff 的 exact contract path 明确属于当前项目的 artifact。仅可能相关的条目报告为 `possible related`，不得移动。
+- 只选择通过 cwd、repo path、contract target、modified paths、task title，或当前 session/dispatch/handoff 的 exact contract path 明确属于当前项目的 artifact。仅可能相关的条目报告为 `possible related`，不得移动。
 - 新 ledger 先运行 `~/.ai/scripts/verify-ll-contract <exact-path>`，再用 `~/.ai/scripts/ll-ledger tail <exact-path>` 查看相关 appended events。Engineering-exit 只在 closeout 报告中 hand off exact ledger path 和 route，不读取 audit worker、不 dispatch，也不创建 receipt；audit 不是本次 exit gate。
 - `/ll` 只记录终态，不移动文件。Engineering-exit 负责 exact ledger 匹配、验证和 handoff；独立 audit 由用户显式请求触发。
 - Engineering-exit 不归档 ledger；保留 exact active path，后续显式 audit follow-up 在 audit settlement/discard 后再归档 receipt 绑定的 exact ledger。

@@ -1,7 +1,7 @@
 # Git worktree 生命周期
 
 - worktree 放在主项目目录旁，使用 `<repo>-wt-<purpose>` 命名。
-- worktree 新分支按 `../templates/git/AGENTS.md`「Branch 命名」命名，要推送时先读远端分支规则。
+- worktree 新分支按团队约定 `git.md`「Branch 命名」命名（位置见主 skill「团队约定」），要推送时先读远端分支规则。
 - Codex sandbox 中，linked worktree 的 index 在主仓库 `.git/worktrees/<name>/`，可能不在当前写入根内。Git 写操作前用 `git rev-parse --git-common-dir` 确认；越界时首次就为精确的 git 命令申请窄提权。
 - 创建后立即在项目 context 的 `Critical Context` 登记。登记 exact path、branch、purpose 和 cleanup condition。
 - 未完成登记时，禁止继续任务。
