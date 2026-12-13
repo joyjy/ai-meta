@@ -1,11 +1,17 @@
 ---
 name: coding-conventions
-description: Proactively route team coding conventions and reusable engineering patterns during implementation, debugging, verification or review. Use for cc, consumer pattern, consumer replay (消费后内部重放), bastion-host script handoff (跳板机脚本交付), convention init or validation (约定初始化 / 校验), preference and pitfall maintenance, pattern distillation (范式提炼), and data-warehouse modeling (数仓建模).
+description: Use only on explicit invocation to route team coding conventions and reusable engineering patterns during implementation, debugging, verification or review. Use for cc, consumer pattern, consumer replay (消费后内部重放), bastion-host script handoff (跳板机脚本交付), convention init or validation (约定初始化 / 校验), preference and pitfall maintenance, pattern distillation (范式提炼), and data-warehouse modeling (数仓建模).
+disable-model-invocation: true
 ---
 
 # coding-conventions
 
 本地路由层：连接团队仓 `example-org/dev/code-conventions`、个人 `preferences/`/`references/` 与私有工程 `patterns/`。
+
+## Invocation
+
+- Run this workflow only when the user explicitly invokes `cc` / `$coding-conventions`. Do not select it automatically during implementation, verification, or review.
+- Project-declared conventions remain applicable without invoking this workflow; reading a required reference does not authorize initialization, injection, or convention maintenance.
 
 ## 团队约定（归属团队仓 `code-conventions`）
 

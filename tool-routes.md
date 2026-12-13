@@ -39,7 +39,7 @@
 ## ai-meta stable helpers
 
 - skill 校验：`~/.ai/scripts/validate-skill <skill-dir>`。
-- context 保存：`~/.ai/scripts/save-context --orchestrate <abbr> ...`。
+- context 恢复与保存：显式调用 `load-context` 或 `save-context`，使用 `~/.ai/scripts/load-context select` 读取版本，`~/.ai/scripts/save-context` 按版本保存 `context.v3`（需要 PyYAML）。
 - timeline：`~/.ai/scripts/save-context-timeline`。
 
 ## Local extensions

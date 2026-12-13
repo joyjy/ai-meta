@@ -1,6 +1,7 @@
 ---
 name: engineering-exit
 description: "Close out implemented source, docs, verification evidence and MR preparation. Use for ee, engineering exit, 工程收尾, 准备提审, 开 MR 前收束, ship this change, or turning a plan into final docs/ADR before opening an MR."
+disable-model-invocation: true
 ---
 
 # engineering-exit
@@ -9,20 +10,14 @@ description: "Close out implemented source, docs, verification evidence and MR p
 
 ## Flow 交付边界
 
-核对项目 `index.md` 的 `gitlab.flow`（分支与强推保护由 `git-flow-guard` hook 自动兜底）：
+Follow the [shared Git authorization rules](../../instructions.md#1-safety-gates). Reuse an existing deployment or publication authorization for its clear scope and target; do not ask separately for necessary commits or pushes. Invoking `ee` alone grants no Git write authority. `prepare-only` performs no Git writes; `local-only` permits only authorized local actions. Failed gates block the affected write.
 
-- `l1`：非 default 分支交付；存在未核实的 release-impact 时暂停远端写入，纯 post-merge 事项留具体动作。
-- `l2`：非 default 分支推送并创建/更新 MR（按 `references/mr-template.md` 设 assignee/reviewers）；非关键 release 风险交用户确认。
-- `l3`：本地合回或直接在 default branch 提交并推送，无 MR；合并冲突时停在本地报告。
-- `unknown`：仅本地提交与准备，待 flow 明确后再推送。
-
-用户显式 `/ee` 时按上述 flow 完整执行；若有 `local-only` / `prepare-only` 等显式限制，按限制执行。worker 与顾问只交回结果。
+On this machine, use `l3` without looking up or requiring `gitlab.flow`. Deliver on the current branch; branch position does not grant merge or push authority. Use PR/MRs only when explicitly requested or required by project rules. Do not automatically switch branches or merge into the default branch. If a branch, remote, or target cannot be resolved, prepare the reviewable result and clarify only the missing decision. User and project review gates still apply.
 
 ## 工作区一并收拾
 
 检查目标仓完整 working tree 与未推送提交：
-- 已完成、验证通过的改动（包含其他会话留下的干净改动）按 concern 一并核验、提交并交付；仅明显损坏、测试失败或用户明确要求保留的 WIP 留在工作区并说明原因。
-- 存在需拆分交付的独立改动且复杂时，按需参考 `references/dirty-closeout.md`。
+- 在当前授权范围内，已完成、验证通过的改动按 concern 核验、提交并交付；超出当前授权范围的独立 ready 改动需单独授权（参考 `references/dirty-closeout.md`），WIP / 损坏 / 测试失败项留在工作区并说明原因。
 
 ## 按需加载 Reference
 
@@ -37,7 +32,7 @@ description: "Close out implemented source, docs, verification evidence and MR p
 
 ## Workflow
 
-1. **核对范围与工作区**：确认 repo root、当前/目标分支、`gitlab.flow`，一并盘点工作区全部 dirty 与未推送提交；首次 push 或已有 MR 时先 fetch 目标分支检查分叉。
+1. **核对范围与工作区**：确认 repo root、当前/目标分支（本机统一按 `l3`，无需查 `gitlab.flow`），盘点工作区全部 dirty 与未推送提交；首次 push 或已有 MR 时先 fetch 目标分支检查分叉。
 2. **验证与反代理门禁**：
    - 有发版版本号/发布产物或 `l1`/`l2` 业务服务时，按 [release-version-check.md](../../docs/reference/release-version-check.md) 核对版本遗漏。
    - 跑完项目必需检查与最窄主路径验收，提供真实运行输出或可观测证据（编译通过或 mock 绿灯不能替代行为验收）。
@@ -47,7 +42,7 @@ description: "Close out implemented source, docs, verification evidence and MR p
    - `l3`：仅执行用户或项目显式指定的评审。
    - 评审意见按 `act on` / `consider` / `noted` / `dismissed` 四桶处置，否决项在 `dismissed` 桶附代码或实跑依据。
 4. **同步文档与状态**：运行 `~/.ai/scripts/check-docs-hygiene <root>`，按其输出的 `triggers`、`pending_plans`、`okf_issues` 与 `broken_links` 确定性执行命中的 `agent-doc-hygiene` / `doc-arch-review` 或 plan 沉淀；行为、契约、runtime 或入口变化同步对应 owner 文档。
-5. **Git 交付与生效读回**：复核 staged diff、分支、flow 与检查结果后提交推送；MR 写后回读 identity 与 CI 状态；若项目声明了重启/部署生效步骤，一并执行并读回 running identity 与健康状态。
+5. **Git 交付与生效读回**：复核 staged diff、分支、授权范围与检查结果后按上述交付边界提交与推送；MR 写后回读 identity 与 CI 状态；若项目声明了重启/部署生效步骤，一并执行并读回 running identity 与健康状态。
 6. **结算 Finding**：scope 对应的 repo-maintenance finding 已提交验证后，按 GTD「修复交付收尾」结算。
 
 ## Output

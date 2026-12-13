@@ -18,7 +18,7 @@ ai-meta 当前维护的 agent workflow loop：
 
 ```text
 AGENTS.md / CLAUDE.md load order
-  -> coding-conventions 注入工程执行偏好
+  -> 加载项目工程约定
 load-context
   -> final-form
   -> ll contract gate when controlled execution or recovery is needed
@@ -30,9 +30,8 @@ load-context
 
 环节职责：
 
-- `coding-conventions` 在项目入口加载阶段注入代码、测试、Git 和验证等工程执行偏好；
-  `gitlab.flow` 仍由项目 `index.md`、context / exit skills 与 tool routes 持有，它不写入恢复 context。
-- `load-context` 只恢复当前项目 / 分线的最小上下文和健康信号。
+- 本机显式调用 `coding-conventions` 维护工程约定，项目已声明的规则直接生效。Git 交付按本机 `l3` 与当前授权执行。
+- `load-context` 只读所选项目的 `~/.ai/contexts/<project>.md`，默认恢复主线，按需展开分线，不自动执行下一步。
 - `final-form` 把模糊需求收束成 sparse work order；默认只保留 Goal、Scope、Acceptance，其他字段按 gate 出现。
 - `loop-ledger` 按主 skill 的 Admission 规则自动选择或接受显式调用。平台要求的 goal 授权成立后，从已授权请求或 final-form 编译单个 session 文件。显式 `/ll <task>` 或携带任务的 `loop-ledger` skill invocation 本身就是 dispatch authorization；若无结构性阻塞，agent 在同一轮内部编译 sparse final-form 并直接启动，不展示第二次确认。文件前 8 行保留初始化 hot，随后嵌入 `ll.contract.v0`，尾部追加 checkpoint、evidence、feedback、focus、结构化 reply 和 exit 事件。普通 turn 通过 `ll-hot-block` 读取事件投影后的当前 8 行 Focus，并用通用 `ll-turn` 编译结构化结果和下一 Focus。恢复、人工 gate、状态迁移和最终审计才由 agent 读取完整文件和相关尾部事件。Codex goal adapter 从 verified exact path 生成准确 objective。
 - `loop-ledger` 普通启动和普通 turn 只加载薄主 skill 并调用确定性 helper；架构文档只在修改 `ll.contract.v0`、compiler、verifier、session format 或 adapter 时读取，`runtime-control` 只处理 fast path 被拒、恢复、人工 / 安全 gate 和非普通状态迁移，checkpoint、feedback、terminal audit 与 archive 只在收尾时加载 `closeout` reference。
@@ -40,15 +39,8 @@ load-context
   `doc-arch-review` 或项目外部 skill。
 - `engineering-exit` 是实现后的总装线，收束源码、验证、文档生命周期、浅 gate、release
   preflight 和 MR 材料。
-- `save-context` 保存恢复索引和必要锚点，并在会话证据仍可用时结算当前 scope 的 objective
-  friction candidates；长期事实仍回写到对应 source of truth。
-- objective friction collector 从 Codex rollout 的结构化 metadata 生成安全候选；
-  `save-context` 将 exact events 归属 active loop-ledger 或 context route，并显式 settle；loop-ledger 可按 route
-  claim。Codex save 与 loop-ledger closeout 复用同一个 `agent.audit.v1` contract，补充语义 fallback 候选
-  和 prompt → final-form → loop-ledger → execution 的 fidelity gap；engineering-exit 只 hand off exact ledger，save-context 作为单一自动 owner 通过 Rollerskate 异步投递给
-  `@kimi`，当前主线程不等待，后续 save / follow-up 收取指定结果文件；未执行 save 时才由显式 audit follow-up 补位。Rollerskate 将该隔离 workspace 的 write grant 映射为 Kimi 非交互可写 profile；audit 缺席或 pending 不阻塞 engineering-exit，receipt 绑定的 exact ledger 只在后续 settlement 后归档；主 agent 负责最终结算和 durable output。
-  loop-ledger feedback 只控制当前任务修正，旧的 future-loop gap 类型仅兼容读取；自动事件、audit
-  report 与 loop-ledger current-task feedback 保持不同 schema 和存储边界。
+- `save-context` 通过统一脚本保存所选项目的集中快照，默认更新主线，仅为独立并行目标新增分线；长期事实回写到对应 source of truth，不在保存时自动派发审计或写入远端。
+- objective friction collector 和既存 audit helper 是独立工具，不由普通 save/load 自动调用；loop-ledger 的当前任务反馈仍归其自身流程。
 
 闭环不要求每轮都跑完全部环节。纯探索、评审、轻量诊断或单命令任务可以停在对应阶段；
 需要保存、交接、提审或恢复时再进入后续环节。

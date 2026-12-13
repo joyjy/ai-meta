@@ -1,5 +1,6 @@
 ---
-description: coding-conventions：接入、校验或维护编码约定与工程 pattern
+description: 接入、校验或维护 coding-conventions 编码约定与工程 pattern
+disable-model-invocation: true
 ---
 
 input = $ARGUMENTS

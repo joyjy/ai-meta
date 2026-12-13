@@ -10,6 +10,7 @@ tmp/*
 /index.md
 docs/plan/
 agent-frictions.md
+.agent-context.md
 
 # Codex local plugin marketplace manifest for this repo.
 !.agents/

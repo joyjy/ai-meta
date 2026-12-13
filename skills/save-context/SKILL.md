@@ -1,31 +1,49 @@
 ---
 name: save-context
-description: "Create an explicit recovery checkpoint for a project or workstream, optionally syncing durable knowledge and a substantive Daily Note entry. Use when the user explicitly asks to save context, 保存上下文, pause or switch work, or preserve the current session for later recovery. Do not trigger merely because a request changes an existing context file or route state; narrow mutations such as clearing a Next Step, parking a workstream, or correcting one context field are not a save-context checkpoint."
+description: "Save unfinished work into the project's central `~/.ai/contexts/<project>.md` and refresh the current task title from its substantive goal. Use only when the user explicitly invokes $save-context to save, pause, hand off, or preserve the session."
 disable-model-invocation: true
 ---
 
 # save-context
 
-仅在用户明确要求保存上下文、暂停或切换任务时执行恢复 checkpoint；保存恢复状态、已授权的 durable facts 以及有实质进展时的一行 Daily Note。
+Save unfinished work only on explicit request. Keep snapshots private and outside Git. Store durable facts in authoritative project documentation or flag a pending durable home.
 
-## 按需参考
+## Target
 
-只读本次命中的直接 reference：
-- `references/context-routing.md`：route 未知/歧义、新建 workstream 或 closure。
-- `references/context-schema.md`：新建或修复 context.v3 / workstream payload。
-- `references/context-io.md`：legacy 调用或仅写 timeline。
-- `references/durable-sync.md`：需要同步 durable facts、friction/tool route 或涉及本地提交。
-- `references/timeline-title-output.md`：substantive timeline 边界或批量标题维护。
-- `references/final-form-state.md`：保存已确认的 final-form。
-- `references/temporary-outputs.md`：本轮或选中 route 存在 agent 自建临时文件。
+Run `~/.ai/scripts/load-context select [PROJECT[:STREAM]]` from the working directory. Explicit IDs win; otherwise use the nearest registered ancestor, stopping at unregistered Git roots. Inspect `~/.ai/projects/index.yaml` for IDs and absolute roots. Ask if ambiguous. For a clear new project use `~/.ai/scripts/save-context PROJECT --register [ABSOLUTE_ROOT ...]` then select again. Omit roots for an explicit-only project.
 
-## 执行流程
+Keep the returned revision and context_path. For a complete rewrite read the whole source document, including unselected routes and shared notes. A projection alone cannot reconstruct it. Only `context_missing` permits creation with revision `new`.
 
-1. **定 route**：用显式 `abbr`，否则读项目 `index.md`；仍未知时询问。
-2. **事实归位**：durable facts 写回对应 owner 文档（需写入时读 `durable-sync.md`），context 只留恢复锚点与未完成状态；私人工作流事实不进团队仓 `AGENTS.md`。存在自建临时输出时按 `temporary-outputs.md` 清理或登记。
-3. **准备 admission（按需 recall）**：核对当前任务相关的状态与 blocker，生成 `save-context.admission.v1`（暂停/切换保存未完成现场直接带 `--pause-override`）。长会话担心遗漏只读结论或支线时，可选跑 `~/.ai/scripts/save-context-recall list` 快速回顾，不再强制逐条阻断。
-4. **一次写入**：将完整 context markdown（或 `context.workstream.v1` payload）写入临时文件，调用：
-   `~/.ai/scripts/save-context --orchestrate <abbr> --admission-file <file> --context-file <file> [--timeline "[HH:MM-HH:MM] ..." --session-id <thread_id>] [--pause-override]`
-   写完清理临时文件并核对 `save-context.checkpoint.v1` receipt。
-5. **刷新会话标题**：context 成功后按格式 `[abbr][MMdd] <summary>` 更新标题（Codex 原生 rename；Claude 用 `~/.ai/scripts/claude-session-title set --title '<title>'`；Antigravity 用 `~/.ai/scripts/antigravity-session-title set --title '<title>'`）。标题失败不影响已保存的 checkpoint。
-6. **简报结果**：按 receipt 汇报状态、写入路径、标题状态与下次恢复入口；最后一句固定为：`保存完成了，站起来活动一下身体，上个厕所喝点水。`
+## Snapshot Contract
+
+Default to one mainline per project. Save only a concrete unfinished goal that another session needs to resume. Routine development steps, discussions, investigations, ideas, optional checks, and individual bugs within a goal do not earn separate entries. Fold relevant details into the existing goal's next step or blockers. Skip the write when nothing changed. If no work remains, use `mainline.state: idle` with empty lists and `workstreams: {}`; never create a placeholder.
+
+Open a workstream only when a separate goal is already being pursued in parallel, can resume independently, and would otherwise lose essential state. Reuse a matching ID first. A new conversation, file, repository, or subtask alone never qualifies. Keep the mainline stable across side tasks. When it closes, promote the most relevant remaining stream without changing its ID.
+
+Use the upstream [context.v3 and context.workstream.v1 schemas](references/context-schema.md). Keep the route index synchronized. For a paused mainline keep state active and mark the pause in its summary. Park paused workstreams. Preserve relevant paths and stable identifiers in route details, and shared notes under `## Notes`. Redact private data.
+
+## Task Title
+
+- After the snapshot verifies, refresh the current task title through the client's native task-title or rename capability. On Claude Code or Antigravity, use the installed `~/.ai/scripts/claude-session-title` or `~/.ai/scripts/antigravity-session-title` helper respectively with `set --title '<title>'` for the current session when available. Do not edit client databases or indexes directly.
+- Derive a concise, distinctive title from the session's primary substantive user goal. Ignore control-only invocations such as `$load-context`, `$engineering-exit`, and `$save-context`, plus injected skill or environment blocks; never collapse unrelated tasks to the command name.
+- Keep an already specific and accurate user title when it can be determined. Otherwise prefer the user's language and describe the actual work rather than its workflow stage.
+- Title refresh is non-blocking, but it is never silent: report the old and new title when observable, unchanged when already accurate, or the exact skip/failure reason when the client exposes no rename capability.
+
+## Workflow
+
+1. Resolve the project and retain the revision from the read command.
+2. Read the existing snapshot when present. Preserve still-valid goals from earlier sessions; do not replace it with only the current conversation.
+3. Before a routine save, finish authorized work and required checks that can be completed in this turn. If the user explicitly asks to pause or hand off unfinished work, save the current state directly. Record remaining work only when resuming it requires an actual action or a missing prerequisite. Omit optional user verification from goals, blockers, and next steps, and do not wait for it. Omit completed details already represented by source artifacts.
+4. Separate durable facts from recovery state. Update an existing authoritative durable destination only when that edit is already within the user's request; otherwise keep a concise `pending durable home` note.
+5. Update the existing mainline or matching stream in place. Remove completed goals and explicitly discarded ones. Ask only if ambiguity would lose work.
+6. Pipe the complete v3 document into `~/.ai/scripts/save-context PROJECT --context-stdin --expected REVISION --skip-timeline`. For an isolated stream update pass `PROJECT:STREAM` with a workstream payload instead. Specify `--open-stream ID` for each genuinely new stream and `--close ID` for each removed stream (including promotion). Use `--close mainline` when becoming idle. Never add flags just to bypass a rejection. On conflict read again and merge. Verify via select. Do not use orchestration, audit, or Daily Note writes for routine saves.
+7. Refresh the current task title according to **Task Title**.
+8. Report the exact path, mainline, changed streams, title result, and anything intentionally excluded or awaiting a durable home.
+
+## Completion Standard
+
+- `~/.ai/contexts/<project>.md` is sufficient to resume without rereading the full conversation.
+- No unfinished existing goal is silently lost, and no completed transcript detail bloats the snapshot.
+- Durable facts are referenced or routed, not copied as a second source of truth.
+- The current task title reflects the substantive work, or an explicit rename skip/failure is reported.
+- Saving context does not create a commit, push, journal entry, remote audit, or authorization to continue stored next steps.

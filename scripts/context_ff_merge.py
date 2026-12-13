@@ -45,6 +45,28 @@ def split_spec(spec: str) -> tuple[str, str]:
     return abbr, route
 
 
+def project_index() -> Path:
+    return Path.home() / ".ai/projects/index.yaml"
+
+
+def registered_projects() -> dict[str, list[str]]:
+    yaml = load_yaml_module()
+    try:
+        projects = yaml.safe_load(project_index().read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError("Invalid project index YAML") from exc
+    if not isinstance(projects, dict):
+        raise ValueError("Expected a project mapping")
+    for name, roots in projects.items():
+        if not isinstance(name, str) or not CONTEXT_NAME_RE.fullmatch(name):
+            raise ValueError("Invalid project ID")
+        if not isinstance(roots, list) or any(
+            not isinstance(root, str) or not Path(root).is_absolute() for root in roots
+        ):
+            raise ValueError(f"Expected absolute roots for {name}")
+    return projects
+
+
 def read_ff(path: Path) -> dict[str, Any]:
     text = sys.stdin.read() if str(path) == "-" else path.read_text(
         encoding="utf-8")
@@ -109,8 +131,12 @@ def load_context(path: Path, abbr: str) -> tuple[dict[str, Any], str]:
     if not path.exists():
         return minimal_context(abbr), f"# {abbr} Context\n\n## Mainline\n"
 
+    return parse_context(path.read_text(encoding="utf-8"), abbr)
+
+
+def parse_context(text: str, abbr: str) -> tuple[dict[str, Any], str]:
     yaml = load_yaml_module()
-    _, frontmatter, body = split_context(path.read_text(encoding="utf-8"))
+    _, frontmatter, body = split_context(text)
     data = yaml.safe_load(frontmatter)
     if not isinstance(data, dict):
         raise ValueError("context YAML frontmatter must be a mapping")
@@ -359,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         if not CONTEXT_NAME_RE.match(route):
             raise ValueError(f"invalid context route: {route!r}")
         path = parser.context_dir.expanduser() / f"{abbr}.md"
+        if project_index().exists() and path.parent.resolve() == (Path.home() / ".ai/contexts").resolve():
+            raise ValueError("Use save-context with --expected for indexed project snapshots")
         if parser.clear_completed and not path.exists():
             raise ValueError(f"context does not exist: {path}")
         data, body = load_context(path, abbr)

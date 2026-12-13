@@ -4,11 +4,8 @@ Read this reference only after a persistence, dispatch, post-ready correction, v
 
 ## Persistence
 
-- Context output nests the sparse `ff` object under the selected route's `Next Steps` and sets `output_target: context`.
-- Do not write context from final-form alone. Use `~/.ai/scripts/context-ff-merge <abbr[:route]> --ff-file <file>` after persistence is requested.
-- Preserve unrelated routes. When mainline already has different next steps, `context-ff-merge` saves the new final-form in the first unused `ff-N` workstream and reports that route. Repeating the exact same work order reuses its existing route. An empty mainline still accepts the work order. For an explicitly selected workstream, ask one blocking question before replacing an unrelated active next step.
-- A missing context may be initialized as context.v3 with an active mainline and no workstreams.
-- Invalid abbr or route names stop before writing.
+- After persistence is explicitly requested, route the finalized task through `$save-context` using the existing mainline or matching workstream in the selected project’s `~/.ai/contexts/<project>.md`.
+- Apply save-context admission rules before creating any workstream. Preserve unrelated goals and clarify ambiguous replacements before writing. Final-form alone does not authorize a save.
 - Ordinary recovery notes, unfinished Doing, candidate follow-ups, and recurring automation stay prose rather than becoming final-form.
 
 ## Dispatch

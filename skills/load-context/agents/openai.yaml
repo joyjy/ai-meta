@@ -1,5 +1,6 @@
 interface:
   display_name: "load-context"
-  short_description: "Restore a saved project or workstream context"
+  short_description: "Restore a central project snapshot"
+  default_prompt: "Use $load-context to restore the unfinished work saved for this project."
 policy:
   allow_implicit_invocation: false

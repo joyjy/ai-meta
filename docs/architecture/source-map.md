@@ -54,7 +54,9 @@ ai-meta/
 - `scripts/claude_session_title.py`：save-context 在 Claude Code 中写入当前会话标题（追加客户端 `custom-title` 记录，属内部格式）；`scripts/claude-session-title` 是薄入口。其中按 `CLAUDE_CODE_SESSION_ID` 定位会话日志的函数也供 `save_context_timeline.py` 复用。
 - `scripts/antigravity_session_title.py`：save-context 在 Antigravity 中写入当前会话标题（按 `ANTIGRAVITY_CONVERSATION_ID` 与 `ANTIGRAVITY_APP_DATA_DIR` 原子更新 `annotations/<id>.pbtxt`，属内部格式，客户端同步到 `conversation_summaries.db`）；`scripts/antigravity-session-title` 是薄入口。
 - `scripts/save_context_timeline.py`：save-context timeline 时间段的确定性来源，读取 Codex rollout 或 Claude Code 会话日志中的用户消息时间；`--from/--to` 输出日期范围内全部用户会话的消息时间点、cwd 与 load-context / save-context 路由证据（`save-context-timeline.sessions.v1`），供 GTD 工时推断消费，本脚本不做时长推断；`--from` 按会话日志缓存解析结果，缓存位于 `~/.cache/ai-meta/save-context-timeline/sessions.json`（可用 `AI_META_CACHE_DIR` 覆盖），文件大小、修改时间或解析脚本变化时重读，缓存不保存消息正文；`scripts/save-context-timeline` 是薄入口。
-- `scripts/load_context.py`：load-context 的 route 投影（`load-context.projection.v1`），解析 context.v3 并检查选中段落中临时路径是否存在；省略 route 时通过 `gtd project resolve` 绑定项目；不写 context，唯一的写入是成功后尽力把 route 登记到调用方 agent 会话（`rs session note --context`，结果见 `session_registration`，同一会话以最后一次加载为准）；`scripts/load-context` 是薄入口。
+- `skills/load-context/SKILL.md` 与 `skills/save-context/SKILL.md`：集中快照的显式恢复和保存入口。
+- `scripts/load_context.py`：按本机项目索引或显式项目 ID 选取 `context.v3` 主线或分线，返回快照版本。
+- `scripts/save_context.py`：登记项目并在锁内核对快照版本与分线变更，复用 `context_ff_merge.py` 的格式解析和渲染。
 - `scripts/gitlab-ci` 持有 CI 命令分发，`scripts/gitlab_pipeline.py` 持有流水线定位与有界等待。`scripts/gitlab-mr` 持有 MR 读写保护。`reviewers suggest` 只读查询评审人建议。`assignees add` 追加负责人并读回核对。`scripts/gitlab-project-lint` 持有项目配置检查和可选存量分支命名扫描。接口契约归 `scripts/gitlab/README.md`。
 - `scripts/cli_usage.py`：ai-meta 自有 CLI 共用的本地 usage 记录与汇总，日志位于 `~/.ai/usage/`。
 - `scripts/amt-git-refresh`：仓库刷新、分支扫描和按快照确认清理。`scripts/amt_branch_review.py` 持有内容证据、分类与报告投影；定时任务保持 dry-run，执行契约见 [runbook](../runbook/git-branch-cleanup.md)。

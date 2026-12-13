@@ -18,7 +18,5 @@ loop-ledger-bound 状态映射：本地已验证但禁止提交为 `commit_ready
 ## Exact Context-Backed final-form
 
 - 只有在当前 exit 已完成 final-form 的 goal、acceptance、required checks，以及本次授权包含的 commit/push/MR 动作后才清理。blocked、needs_human 或 partial 不算完成；prepare-only 只有在 final-form 本身以 prepared state 为目标时才算完成。
-- 只处理当前 project 的 selected mainline/workstream route，且 embedded final-form 的 exact goal/scope 与本次工作匹配。运行 `~/.ai/scripts/context-ff-merge <abbr[:workstream]> --clear-completed --expect-goal '<exact ff.goal>'`；goal 缺失或不匹配必须停止。
-- route 仍有 Doing/Blocked 时只清 final-form。final-form-only workstream 清空后移除该 workstream 和 exact Markdown detail；mainline 为空时标为 idle。
-- 本轮产生 executable follow-up 时，用新 final-form 替换完成项并保持 route active；不要把完成 final-form 当执行历史保留。
-- closeout 报告必须点名 cleared route；不得修改 sibling route、GTD/issue history 或普通 Next Step。
+- 只报告当前项目主线或分线中目标和范围完全匹配的完成项。目标缺失或不匹配时保留原记录。
+- 仅在用户明确要求保存时按 `save-context` 的集中快照协议更新，保留其他目标；仍有未完成工作的目标只更新下一步。分线新增、主线提升与关闭均遵循该协议。

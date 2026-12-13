@@ -8,6 +8,8 @@ context.workstream.v1 payload and merge only that route into the project file.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import hashlib
 import os
 import re
 import sys
@@ -19,7 +21,11 @@ from typing import Any
 from context_ff_merge import (
     load_context,
     load_yaml_module,
+    parse_context,
+    project_index,
+    registered_projects,
     render_context,
+    route_index,
     split_context,
 )
 from load_context import temporary_paths
@@ -376,6 +382,11 @@ def merge_workstream_details(body: str, workstream: str, details: str,
         start = next(index for index, line in enumerate(lines)
                      if line.strip() == heading)
     except StopIteration:
+        if "## Notes" in lines:
+            notes = lines.index("## Notes")
+            if "## Workstreams" not in lines[:notes]:
+                section = ["## Workstreams", "", *section]
+            return "\n".join(lines[:notes] + section + [""] + lines[notes:]) + "\n"
         if not any(line.strip() == "## Workstreams" for line in lines):
             if lines and lines[-1].strip():
                 lines.append("")
@@ -426,6 +437,57 @@ def atomic_write_text(path: Path, text: str) -> None:
         os.fsync(tmp.fileno())
         tmp_path = Path(tmp.name)
     os.replace(tmp_path, path)
+
+
+def register_project(name: str, roots: list[Path]) -> None:
+    if not CONTEXT_NAME_RE.fullmatch(name):
+        raise ValueError("Invalid project ID")
+    index = project_index()
+    index.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with index.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        projects = registered_projects() if index.exists() else {}
+        if any(key != name and key.casefold() == name.casefold() for key in projects):
+            raise ValueError("Project ID differs only in case")
+        entries = projects.setdefault(name, [])
+        for root in roots:
+            if not root.is_absolute() or not root.is_dir():
+                raise ValueError("Expected an existing absolute directory")
+            if str(root.resolve()) not in entries:
+                entries.append(str(root.resolve()))
+        atomic_write_text(index, load_yaml_module().safe_dump(projects, allow_unicode=True))
+
+
+def check_routes(original: str | None, text: str, project: str, args: argparse.Namespace) -> None:
+    previous = parse_context(original, project)[0] if original is not None else None
+    data, _ = parse_context(text, project)
+    if split_context(text)[0] != route_index(data):
+        raise ValueError("Route index must match the snapshot")
+    mainline = data["mainline"]
+    streams = data["workstreams"]
+    if mainline.get("state") not in ("active", "blocked", "idle"):
+        raise ValueError("Invalid mainline state")
+    if mainline["state"] == "idle":
+        if streams or mainline.get("doing") or mainline.get("blocked") or mainline.get("next_steps"):
+            raise ValueError("An idle project must have no unfinished work")
+    elif not mainline.get("blocked" if mainline["state"] == "blocked" else "next_steps"):
+        raise ValueError("Mainline needs blockers or a next step")
+    for name, record in streams.items():
+        if not isinstance(name, str) or not CONTEXT_NAME_RE.fullmatch(name) or name == "mainline":
+            raise ValueError("Invalid workstream ID")
+        state = record.get("state") if isinstance(record, dict) else None
+        if not isinstance(state, str) or state not in WORKSTREAM_STATES:
+            raise ValueError(f"Invalid workstream: {name}")
+        if not record.get("blocked" if record["state"] == "blocked" else "next_step"):
+            raise ValueError(f"Missing blockers or next step for {name}")
+    before = set(previous["workstreams"]) if previous else set()
+    removed = before - set(streams)
+    if previous and previous["mainline"].get("state") != "idle" and mainline["state"] == "idle":
+        removed.add("mainline")
+    if removed != set(args.close):
+        raise ValueError("Specify exactly the removed routes with --close")
+    if set(streams) - before != set(args.open_stream):
+        raise ValueError("Independent workstreams require --open-stream ID")
 
 
 def main() -> int:
@@ -489,7 +551,21 @@ def main() -> int:
         action="store_true",
         help="Validate and compile inputs without writing context or timeline files",
     )
+    parser.add_argument("--expected", help="Revision from load-context select, or new")
+    parser.add_argument("--open-stream", action="append", default=[], metavar="ID")
+    parser.add_argument("--close", action="append", default=[], metavar="ROUTE")
+    parser.add_argument("--register", nargs="*", type=Path, metavar="ROOT")
     args = parser.parse_args()
+    if args.register is not None:
+        if sys.argv[1:3] != [args.abbr, "--register"]:
+            parser.error("Use save-context PROJECT --register [ROOT ...] alone")
+        if len(sys.argv) != 3 + len(args.register):
+            parser.error("Registration cannot be combined with other options")
+        try:
+            register_project(args.abbr, args.register)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return 0
 
     if args.timeline_only and args.skip_timeline:
         parser.error("--timeline-only cannot be used with --skip-timeline")
@@ -517,6 +593,37 @@ def main() -> int:
         except ValueError as exc:
             parser.error(str(exc))
 
+    guarded = project_index().exists() or args.expected is not None or args.open_stream or args.close
+    if path is None or not guarded:
+        return execute(parser, args, path, workstream)
+    try:
+        if path.is_symlink() or args.delete_context or args.allow_empty:
+            raise ValueError("Indexed snapshots require a regular context.v3 document")
+        if project_index().exists() and path.stem not in registered_projects():
+            raise ValueError("Unregistered project")
+        if args.validate_only:
+            return checked_save(parser, args, path, workstream)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return checked_save(parser, args, path, workstream)
+    except (OSError, ValueError, load_yaml_module().YAMLError) as exc:
+        parser.error(str(exc))
+
+
+def checked_save(parser: argparse.ArgumentParser, args: argparse.Namespace,
+                 path: Path, workstream: str) -> int:
+    raw = path.read_bytes() if path.exists() else None
+    revision = hashlib.sha256(raw).hexdigest() if raw is not None else "new"
+    if revision != args.expected and not (args.validate_only and args.expected is None):
+        raise ValueError("Missing or stale --expected revision; read and merge again")
+    return execute(parser, args, path, workstream, guarded=True,
+                   original=raw.decode() if raw is not None else None)
+
+
+def execute(parser: argparse.ArgumentParser, args: argparse.Namespace,
+            path: Path | None, workstream: str, *, guarded: bool = False,
+            original: str | None = None) -> int:
     context: str | None = None
     if not args.timeline_only and not args.delete_context:
         context = read_context(args)
@@ -532,6 +639,8 @@ def main() -> int:
         else:
             validate_context_input(parser, context, args.allow_empty, args.abbr)
             context = omit_cleaned_temp_paths(context, mainline=True)
+        if guarded:
+            check_routes(original, context, path.stem, args)
 
     timeline_now: datetime | None = None
     if not args.skip_timeline and args.timeline.strip():

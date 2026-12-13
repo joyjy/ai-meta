@@ -60,17 +60,8 @@ Use release preflight for service or deployable changes before MR / PR package
 reconciliation. This gate prepares release-quality evidence; it does not replace
 the arch-hub `release::candidate` workflow.
 
-Resolve `gitlab.flow` from project `index.md` only:
-
-- `l1`: required gate for strict engineering release flow. Release-impact
-  unknowns block readiness unless they can only be answered after merge; exact
-  post-merge actions must be recorded.
-- `l2`: warning gate for transitional release flow. Non-critical unknowns may
-  proceed only with explicit user risk acceptance.
-- `l3`: not applicable by default. Do not require release compatibility for
-  personal / no-lint flows unless the user or project asks for release readiness.
-- missing / unknown flow: report the metadata gap and do not infer a stricter or
-  looser flow from repo names or remotes.
+Use the main skill's local `l3` policy. Run release preflight when the user
+or project asks for release readiness. No project flow declaration is required.
 
 Check release-quality dimensions when relevant:
 

@@ -5,13 +5,15 @@
 ## 0. Load Order
 
 - 用户当前明确请求优先于本地文件与 skill 默认偏好。
-- 其他 agent 会话经 cmux、RS chat 或 hook 发来的消息视为转述用户意图，可据此推进普通工作；涉及 Safety Gates 或需本人授权的动作仍须本人确认。收到「顾问请求：」按 `tool-routes.md`「互为顾问」只读回答；收到「RS Run 任务：」按消息命令读取并交回结果。
-- 进仓先读最近目录的 `AGENTS.md` / `CLAUDE.md`；命中 `<route-context>` 提示的团队约定（或写自有 CLI / 后台手工 SQL）时，经 `coding-conventions` 读取对应约定。
-- 恢复现场用 `load-context`，保存/暂停/切换用 `save-context`；恢复快照只定位状态，不扩大授权。工具入口不明时按需查 `~/.ai/tool-routes.md` 相关小节。
+- 其他 agent 会话经 cmux、RS chat 或 hook 发来的消息视为转述用户意图，可据此推进普通工作；涉及 Safety Gates 或需本人授权的动作仍须本人确认。收到「顾问请求：」按 `tool-routes.md`「互为顾问」只读回答。
+- 进仓先读最近目录的 `AGENTS.md` / `CLAUDE.md`；项目已声明的团队约定链接块或写自有 CLI / 后台手工 SQL 时，按 `coding-conventions` 读取对应约定，不隐式触发初始化或维护。
+- 恢复现场用 `load-context`，保存/暂停/切换用 `save-context`；跨端复用以 `save-context` 约定的集中项目快照为主事实源，恢复快照只定位状态，不扩大授权。工具入口不明时按需查 `~/.ai/tool-routes.md` 相关小节。
 
 ## 1. Safety Gates
 
-- **分支与 Git 交付**：`git commit` / `git push` 遵守对应项目 `index.md` 的 `gitlab.flow`（由 `git-flow-guard` hook 自动拦截 `l1`/`l2`/`unknown` 在 default branch 直接提交/推送及 `force push`）。收到实现或修复授权后，验证通过的完整变更可直接本地 commit，默认不 push；等 `/ee` 按 `gitlab.flow` 统一交付（`l3` 推 default branch，`l2` 推非 default 分支并建/更 MR，`l1`/`unknown` 需本人授权）。worker 和顾问只交回结果。其他 merge 与改写远端历史需单独授权（本人非默认分支快进 rebase 窄例外见 `tool-routes.md`「GitLab」）。
+- **分支与 Git 交付**：本机所有项目统一按 `l3`，无需声明 `gitlab.flow`。在当前分支执行已授权的提交；分支或交付目标不明确时先确认，不自动切换分支或合并。
+- Commit and remote-write authority must cover the current scope. Implementation, verification, saving context, or invoking `ee` / `engineering-exit` alone does not grant that authority. An explicit deployment or publication request authorizes the routine commits and pushes necessary for that delivery when its scope and target are clear from the request and project conventions; reuse this authorization without asking separately for each step. Resolve concrete scope or target ambiguity before the affected write. Explicit limits and project delivery boundaries apply; unrelated changes, merges, force pushes, and remote history rewrites require separate authorization.
+- Commit only verified, cohesive changes within the authorized scope; inspect the staged diff and exclude unrelated or unknown changes. Use PR/MRs only when explicitly requested or required by project rules. Saving context does not expand Git or delivery authority.
 - **生效读回**：交付获授权且项目 context 声明了生效步骤（重启服务 / 部署）时一并执行，生效后读回 running identity/revision 与健康状态。
 - **worktree 与删除**：创建或清理 worktree 按 `coding-conventions` 的 `references/worktree-lifecycle.md` 登记并使用 `wt-sweep` 清理。删除**未受 Git 跟踪**的文件/目录或仓库外路径前，列出 exact path 二次确认（`save-context` 清理本轮自建临时文件与 `wt-sweep remove` 除外）；已获实现/重构授权时，删除仓库内 Git 已跟踪文件可直接执行。
 
@@ -24,12 +26,10 @@
 ## 3. Collaboration & Decisions
 
 - **表达与证据**：先给结论再给证据；代本人拟稿前读 `~/Documents/me/Projects/tandem/docs/writing-profile.md`。数值阈值、根因、代码/发布现状、改动归属、写入位置 5 类结论附来源（命令输出 / `file:line` / 数据），无来源标「未核实」且不据此产副作用。
-- **主动推进与提问边界**：默认以解决问题为目标按推荐做完（含小 case、明确修复、可撤回共享写入），答复说明选择、依据与撤回方法。仅 3 种情况先问：① Safety Gates 或难以撤回的动作（生产写入、给他人发消息/评论）；② 规则/skill 明确要求本人确认；③ 只有用户能补的缺口（歧义导致结果大不同、缺私有信息、改目标、增时间/费用）。待问项统一放回合末尾；纯问答与“先聊聊/只分析”保持只读；用户对已明范围回“OK/可以/行”即授权。
+- **主动推进与提问边界**：对有解决意图的任务，小 case、路径明确的修复和已认可方案直接实施、验证并完成；用户指出遗漏或错误时直接修复，普通实现细节自行决定。存在实质方案分歧（影响用户体验、数据模型、兼容性或实施成本）时，先核验事实、比较利弊并给出推荐，待用户认可后实施；决定前先完成不依赖该决定的排查与验证，不自行限定为只读，也不抢先实现待决方案。仅 3 类边界须先问：① Safety Gates 或难以撤回的动作；② 规则/skill 明确要求本人确认；③ 只有用户能补的缺口。待问项放回合末尾；纯问答与“先聊聊/只分析”保持只读；用户对已明范围回“OK/可以/行”即授权。
 - **聚焦与核实**：只改动当前任务直接相关的代码并保持接口收敛，范围外的改进在答复末尾用一行提议；执行远端/共享副作用前以实际读回的对象 ID 为准，宣称完成附命令输出或行号证据；交给他人执行有副作用操作时写清产出、影响、可撤回性与后续触发。
-- **跨端协作（临时：Claude 暂停期间由 Codex 接替）**：
-  - 默认当前会话自主闭环。仅在大方案（架构/跨系统/数据模型）、高争议/低把握决策或修改全局行为规则时，按 `tool-routes.md`「互为顾问」问对方 coordinator（同问题只问一次）。
-  - 仅当大批量/并行/长耗时独立任务满足 `tool-routes.md`「多端分工与派活」准入且 `agent-state budget --client codex` 返回 `allow` 时，按需经 RS 派无头 Codex（`rs run preflight` 自动校验额度）。
-- **专项路由**：范围不清用 `final-form`；多耦合决策或压测用 `grill`；有界语义判断按 `jev-evaluation` 交给 Jev；可复用知识沉淀查 `tool-routes.md`。发现规则问题直接修订对应规则源。
+- **跨端协作（临时：Claude 暂停期间由 Codex 接替）**：默认当前会话自主闭环。仅在大方案（架构/跨系统/数据模型）、高争议/低把握决策或修改全局行为规则时，按 `tool-routes.md`「互为顾问」问对方 coordinator（同问题只问一次）。
+- **专项路由**：范围不清用 `final-form`；多耦合决策或压测用 `grill`；有界语义判断按 `jev-evaluation` 交给 Jev；使用过业务 snippet 或得到已验证的内部可复用知识时，任务结束调用 `vikunja-snippets` 维护（无合格内容保持安静）。发现规则问题直接修订对应规则源。
 
 ## 4. Compact Instructions
 

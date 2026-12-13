@@ -123,13 +123,13 @@ for skill in "${all_skills[@]}"; do
   check_skill_identity "$skill"
 done
 
-explicit_skills=(load-context save-context)
+explicit_skills=(coding-conventions engineering-exit load-context save-context)
 for skill in "${explicit_skills[@]}"; do
   check_claude_entry "skills/$skill/SKILL.md"
   check_codex_skill "$skill"
 done
 
-for command in ee; do
+for command in cc ee; do
   check_claude_entry "commands/$command.md"
 done
 
@@ -151,7 +151,6 @@ for command_file in "$repo"/commands/*.md; do
 done
 
 check_implicit_skill "agent-doc-hygiene" "semantic and engineering-exit invocation"
-check_implicit_skill "engineering-exit" "agent-decided l2/l3 delivery"
 check_implicit_skill "loop-ledger" "authorized durable execution and progress reporting"
 check_implicit_skill "final-form" "semantic task clarification"
 if frontmatter_has "$repo/commands/ll.md" "disable-model-invocation: true"; then

@@ -26,15 +26,11 @@ tags: [ai-meta, architecture, source-of-truth]
 
 ### Context Protocol
 
-context 文件位于 `~/.ai/contexts/<abbr>.md`，采用 v3 单文件格式：
-
-- YAML frontmatter 从第一行 `---` 开始，确保通用 Markdown renderer 正确识别。
-- frontmatter 第二行短索引注释：project、mainline 状态和 workstream 状态。
-- YAML 字段：goal、mainline、workstreams、updated 等结构化状态。
-- Markdown body：Constraints & Preferences、Doing、Blocked、Key Decisions、Next Steps、Critical Context、Relevant Files。
-
-context 只保存恢复索引，不保存完整过程分析；长期事实应回写到 `ai-meta`、`gtd`
-或具体项目自己的 source of truth。
+- `~/.ai/projects/index.yaml` 将项目 ID 映射到绝对目录列表，允许多仓库或空列表。显式 ID 优先，否则从当前目录向上取最近匹配，遇到未登记的 Git 根或同目录多项目时停止。空列表仅可显式选择。
+- `skills/save-context/SKILL.md` 拥有快照格式和写入流程；`skills/load-context/SKILL.md` 只读 `~/.ai/contexts/<project>.md`，不执行保存的下一步。
+- `context.v3` 使用第二行路由索引、`mainline` 对象和以分线 ID 为键的 `workstreams` 映射。格式见 [快照协议](../../skills/save-context/references/context-schema.md)。目录映射归本机项目索引，恢复路径和共享备注留在 Markdown。
+- 子任务和排查进展合入当前目标。只有独立推进且需要跨会话恢复的并行目标才开分线。主线完成时提升剩余分线，无未完成目标时主线状态为 `idle`。
+- 本机保存时用 `--expected` 核对读取版本，用 `--open-stream` 和 `--close` 确认新增、移除的分线和主线关闭，冲突后重新合并。索引和快照保持本机私有，不进 Git；保存不产生提交、远端写入、审计或继续执行授权，长期事实仍归既有 source of truth。
 
 ### MCP Boundary
 

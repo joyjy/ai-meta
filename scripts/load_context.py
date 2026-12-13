@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Select one load-context route projection from a context.v3 snapshot.
 
-It never writes the context, prunes registrations or refreshes remote state. Its one write is
-best effort: after a successful select it records the loaded route on the calling agent session
-in Rollerskate (`rs session note --context`), so `rs session find <route>` can name that session.
-The load-context skill owns route rules, presentation and the follow-up probes.
+Read-only: it never writes the context, prunes registrations or refreshes remote state. The
+load-context skill owns route rules, presentation and the follow-up probes.
 """
 
 from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
@@ -22,15 +21,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cli_usage  # noqa: E402
-from context_ff_merge import load_context, load_yaml_module, split_spec  # noqa: E402
+from context_ff_merge import load_yaml_module, parse_context, project_index, registered_projects, split_spec
 
 CLI = "load-context"
 COMMANDS = ["select", "usage"]
 SCHEMA = "load-context.projection.v1"
 TEMP_ROOTS = ("/private/tmp/", "/tmp/", "/private/var/folders/", "/var/folders/")
 BACKTICK_PATH_RE = re.compile(r"`(/[^`\s]+)`")
-SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID")
-RS_TIMEOUT_SECONDS = 30
 
 
 class LoadError(Exception):
@@ -40,7 +37,26 @@ class LoadError(Exception):
 
 
 def resolve_route(route: str | None, cwd: Path) -> tuple[str, dict[str, Any]]:
-    """Use the explicit route, else let GTD's project index resolver bind exactly one project."""
+    """Prefer the local registry when installed, otherwise use upstream resolution."""
+    if project_index().exists():
+        try:
+            projects = registered_projects()
+        except (OSError, ValueError) as exc:
+            raise LoadError("index_invalid", str(exc)) from exc
+        if route:
+            if route.split(":", 1)[0] not in projects:
+                raise LoadError("route_unresolved", "Unregistered project", route=route)
+            return route, {"by": "explicit"}
+        current = cwd.resolve()
+        for directory in (current, *current.parents):
+            matches = [name for name, roots in projects.items()
+                       if any(Path(root).resolve() == directory for root in roots)]
+            if len(matches) == 1:
+                return matches[0], {"by": "local index", "entry": str(directory)}
+            if matches or (directory / ".git").exists():
+                break
+        raise LoadError("route_unresolved", "Pass an explicit project ID",
+                        cwd=str(cwd), candidates=matches)
     if route:
         return route, {"by": "explicit"}
     gtd = Path.home() / ".ai" / "scripts" / "gtd"
@@ -97,38 +113,6 @@ def temporary_paths(markdown: str) -> list[dict[str, Any]]:
     return results
 
 
-def register_session(route: str) -> dict[str, Any]:
-    """Record the route on the calling agent session in RS; never fails the load."""
-    if not any(os.environ.get(name, "").strip() for name in SESSION_ENV):
-        return {"status": "skipped", "reason": "no_agent_session"}
-    rs = Path.home() / "Documents" / "me" / "Projects" / "rollerskate" / "scripts" / "rs"
-    if not os.access(rs, os.X_OK):
-        return {"status": "skipped", "reason": "rs_unavailable"}
-    try:
-        completed = subprocess.run([str(rs), "session", "note", "--context", route],
-                                   capture_output=True, text=True, check=False,
-                                   timeout=RS_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return {"status": "failed", "reason": f"rs session note timed out after {RS_TIMEOUT_SECONDS}s"}
-    except OSError as exc:
-        return {"status": "failed", "reason": f"cannot start rs: {exc.strerror}"}
-    if completed.returncode != 0:
-        lines = completed.stderr.strip().splitlines() or [f"rs session note exited {completed.returncode}"]
-        return {"status": "failed", "reason": lines[-1][:200]}
-    try:
-        result = json.loads(completed.stdout)
-        record = result["record"]
-        registration: dict[str, Any] = {"status": "registered", "address": f"{record['client']}:{record['sessionId']}"}
-    except (json.JSONDecodeError, KeyError, TypeError):
-        return {"status": "failed", "reason": "rs session note did not return a record"}
-    conflict = result.get("contextConflict")
-    if isinstance(conflict, dict) and isinstance(conflict.get("message"), str):
-        addresses = conflict.get("addresses")
-        if isinstance(addresses, list) and addresses and all(isinstance(a, str) for a in addresses):
-            registration["context_conflict"] = {"message": conflict["message"], "addresses": addresses}
-    return registration
-
-
 def select(args: argparse.Namespace) -> dict[str, Any]:
     route, resolution = resolve_route(args.route, args.cwd)
     try:
@@ -139,9 +123,10 @@ def select(args: argparse.Namespace) -> dict[str, Any]:
     path = contexts / f"{abbr}.md"
     if not path.exists():
         raise LoadError("context_missing", f"{path} does not exist; run /save-context {abbr} first",
-                        path=str(path))
+                        path=str(path), route=abbr, revision="new")
     try:
-        data, body = load_context(path, abbr)
+        raw = path.read_bytes()
+        data, body = parse_context(raw.decode("utf-8"), abbr)
     except Exception as exc:
         yaml_error: type[BaseException] | tuple[type[BaseException], ...] = ()
         try:
@@ -158,6 +143,7 @@ def select(args: argparse.Namespace) -> dict[str, Any]:
         "route": f"{abbr}:{workstream}" if workstream else abbr,
         "resolution": resolution,
         "context_path": str(path),
+        "revision": hashlib.sha256(raw).hexdigest(),
         "goal": data.get("goal"),
         "updated": data.get("updated"),
     }
@@ -180,7 +166,6 @@ def select(args: argparse.Namespace) -> dict[str, Any]:
     projection["selected"] = record
     projection["markdown"] = markdown
     projection["temporary_paths"] = temporary_paths(markdown or "")
-    projection["session_registration"] = register_session(projection["route"])
     return projection
 
 
@@ -189,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("select", help="emit the selected route projection as JSON")
     run.add_argument("route", nargs="?",
-                     help="<abbr> or <abbr>:<workstream>; omitted resolves --cwd via gtd project resolve")
+                     help="<project> or <project>:<workstream>; omitted resolves --cwd via local index or GTD")
     run.add_argument("--cwd", type=Path, default=Path.cwd())
     run.set_defaults(handler=select)
     usage = commands.add_parser("usage", help="local call statistics")

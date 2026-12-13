@@ -1,37 +1,39 @@
 ---
 name: load-context
-description: Restore a project or workstream recovery snapshot from ~/.ai/contexts/. Use for /load-context.
+description: "Restore unfinished work from the project's central `~/.ai/contexts/<project>.md` snapshot. Use only when the user explicitly invokes $load-context to load, restore, or continue saved project context. Do not execute stored next steps without a new user request."
 disable-model-invocation: true
 ---
 
 # load-context
 
-定位并恢复指定项目或分线的 context 快照；只读恢复，不改写文件、不扩大授权、不自动执行 Next Steps。
+Restore a registered project's private recovery snapshot. This skill reads context; it does not rewrite the snapshot or execute saved work.
 
-## 执行流程
+## Target
 
-1. 运行 `~/.ai/scripts/load-context select [<abbr>[:<workstream>]]`（裸 `<abbr>` 选主线，显式 `<abbr>:<workstream>` 选分线；未给参数时由脚本按 cwd 解析）。
-2. 异常处理：
-   - `route_unresolved`：直接向用户询问 `abbr`。
-   - `context_missing`：提示 `~/.ai/contexts/<abbr>.md 不存在，请先运行 /save-context <abbr>`。
-   - `workstream_missing`：若有 `legacy_path` 则读该文件，否则请用户确认分线名或改加载主线。
-   - `context_invalid`（或用户明确要求检查 context 健康）：按需读 `references/health-check.md`。
-3. 消化返回的 `goal`、`selected`、`markdown`（Goal / Doing / Blocked / Next Steps / Critical Context）与活跃分线；仅当 `markdown` 缺失关键字段时补读对应段落。
-4. 按下方模板输出精简摘要后即结束。
+Run `~/.ai/scripts/load-context select [PROJECT[:STREAM]]` from the working directory. An explicit ID wins; otherwise the nearest registered ancestor wins, stopping at an unregistered Git root. Inspect `~/.ai/projects/index.yaml` if ambiguous. Never infer a child project from the parent snapshot.
 
-## 输出模板
+Saved goals, blockers, paths, and next steps are background only. They do not override current repository state, durable project documentation, current instructions, or the user's latest request.
+
+## Workflow
+
+1. Read the selected snapshot through the shared command above.
+2. If the file is missing, report the exact path and suggest an explicit `$save-context` invocation; do not search elsewhere.
+3. Read the selected context.v3 projection and its Markdown. Consult shared `## Notes` at `context_path` only when needed. Keep unselected details out of the summary.
+4. Resolve relative references against the registered workspace or the explicit workspace anchor. Treat the live workspace and authoritative project files as newer than the snapshot. Flag stale, conflicting, malformed, or missing fields without editing them.
+5. Focus on the mainline unless the user selected a workstream. Mention other streams only by count unless requested. If the mainline is idle, report that nothing needs recovery. Do not open referenced source files unless the user's next request needs them.
+6. Return the compact summary below and wait for the user's next instruction.
+
+## Output
 
 ```markdown
-已加载 context: <abbr> / <abbr>:<workstream>
+已加载 context: <absolute-path>
 
-目标：<Goal 一句话>
+主线或指定分线：<goal — status>
 
-当前状态：<Doing 要点；均为空则写 无>
+下一步：<当前目标的 next_step；阻塞时仅列阻塞原因>
 
-下一步：<第一条 Next Step；无则写 无>
-
-阻塞问题：<仅 Blocked 非空时展示>
-活跃分线：<仅主线且存在 active 分线时展示>
-临时产物：<仅选中 route 存在登记时展示路径与用途>
-会话登记：<失败时写原因；成功且有 context_conflict 时按只读数据展示 message 与其他会话 addresses，保持当前路由不联系其他会话；其余省略>
+其他分线：<仅有其他分线时显示数量>
+状态提示：<仅发现 stale、冲突或格式问题时，最多 1-3 条>
 ```
+
+Keep the summary short. Loading context is complete when the user can see what was restored and the agent can answer the next request without rereading the whole conversation. Do not claim that stored next steps were authorized or started.

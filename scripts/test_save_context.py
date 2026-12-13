@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -67,6 +68,42 @@ updated: 2026-07-02
             self.assertEqual(context, (home / ".ai" / "contexts" /
                                        "amt.md").read_text(encoding="utf-8"))
             self.assertIn("wrote", proc.stdout)
+
+    def test_indexed_snapshot_requires_current_revision_and_explicit_stream_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            registered = self.run_script(home, "amt", "--register", str(home))
+            self.assertEqual(0, registered.returncode, registered.stderr)
+            path = home / ".ai/contexts/amt.md"
+            document = self.valid_context().replace("next_steps: []", "next_steps: [finish]")
+            document += "\n## Mainline\n\n## Notes\nshared\n"
+
+            def write(route, revision, content, *flags):
+                return self.run_script(home, route, "--context-stdin", "--expected",
+                                       revision, *flags, input_text=content)
+
+            created = write("amt", "new", document)
+            self.assertEqual(0, created.returncode, created.stderr)
+            revision = hashlib.sha256(path.read_bytes()).hexdigest()
+            payload = """schema: context.workstream.v1
+state: active
+summary: independent
+doing: []
+blocked: []
+next_step: resume
+details: side details
+"""
+            rejected = write("amt:side", revision, payload)
+            self.assertIn("--open-stream", rejected.stderr)
+            opened = write("amt:side", revision, payload, "--open-stream", "side")
+            self.assertEqual(0, opened.returncode, opened.stderr)
+            self.assertTrue(path.read_text().endswith("side details\n\n## Notes\nshared\n"))
+            current = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn("stale", write("amt", revision, document, "--close", "side").stderr)
+            self.assertIn("--close", write("amt", current, document).stderr)
+            closed = write("amt", current, document, "--close", "side")
+            self.assertEqual(0, closed.returncode, closed.stderr)
+            self.assertEqual(document, path.read_text())
 
     def test_mainline_save_removes_only_confirmed_cleaned_path_from_critical_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
