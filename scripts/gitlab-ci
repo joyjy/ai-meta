@@ -114,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     wait = subparsers.add_parser("wait", help="Wait for one pinned pipeline within a deadline.")
     wait.add_argument("pipeline_id", type=int, nargs="?")
     wait.add_argument("--mr", help="MR IID or full MR URL.")
-    wait.add_argument("--sha", help="Full commit SHA; select newest pipeline once.")
+    wait.add_argument("--sha", help="Full commit SHA; wait for a pipeline to appear, then pin the newest ID.")
     wait.add_argument("-R", "--repo", help="Explicit repository path or URL.")
     wait.add_argument("--timeout", type=float, default=900, help="Total deadline in seconds (default 900).")
     wait.add_argument("--interval", type=float, default=10, help="Polling interval in seconds (default 10).")

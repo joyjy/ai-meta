@@ -25,9 +25,30 @@
   - 上面的门槛原文。只有说得出触发路径、且后果是这条标准不允许保留的后果，才标 blocking。其余标 suggestion。这条标准允许保留的异常，不要建议增加防御机制。
   - 只读审查，不修改文件。
 
+## UI 录制截图
+
+交付仓库是 Auth UI（`example-org/idp/idp-auth-ui`）或 Account UI（`example-org/idp/idp-account-ui`），且 diff 改动用户可见的内容时，派发前查找 iam-account-integration 的本机录制。录制只显示已提交的内容，所以审查范围含 dirty 改动时不用录制。
+
+- 在交付仓库根目录运行对应命令，输出的运行目录可以使用。命令按以下条件筛选：运行状态是 `recorded`，录制的提交等于 HEAD，录制时该 UI 没有未提交的改动。
+
+```sh
+# Auth UI
+jq -r --arg head "$(git rev-parse HEAD)" 'select(.status == "recorded" and (.subject.revision // .auth_ui_commit) == $head and .auth_ui.tracked_dirty != true) | input_filename | rtrimstr("/run.json")' ~/Documents/projects/iam-account-integration/build/account-e2e-*/run.json
+# Account UI
+jq -r --arg head "$(git rev-parse HEAD)" 'select(.status == "recorded" and (.account_ui_source.commit // .account_ui_commit) == $head and .account_ui_source.tracked_dirty != true) | input_filename | rtrimstr("/run.json")' ~/Documents/projects/iam-account-integration/build/account-e2e-*/run.json
+```
+
+- 有可用的运行时，objective 列出这些运行目录，并写明以下要求：
+  - 每个运行的 `private/browser/timeline/*.json` 列出用例的设备、配色和观察点截图。审查方自己决定是否读取截图、读取哪些截图。
+  - 同一观察点要在不同视口和配色之间对比。
+  - 截图发现的问题附截图路径，标 suggestion。录制不能证明 dist 由 HEAD 构建，所以只有截图证据的问题不标 blocking。
+  - 不录制、不启动服务、不修改录制结果。
+- 没有可用的运行时，objective 不提录制。review gate 的结论写明没有做截图审查。
+
 ## 处理结果
 
-- blocking：修复后重跑相关检查，再派一轮。轮次加 1，`--id` 随新 HEAD 变化。
-- 最多两轮。第二轮仍有 blocking 时，停在 Git exit 之前，向用户报告剩余 blocking 及证据，由用户决定。
+- blocking：先判断性质。若涉及决策性取舍、结构性问题或隐含不变量未满足，不跑满轮次，直接停在 Git exit 之前，向用户报告问题、证据与选项，由用户决定。
+- 其余明确可修的 blocking：修复后重跑相关检查，再派一轮。轮次加 1，`--id` 随新 HEAD 变化。
+- 最多三轮。第三轮仍有 blocking 时，停在 Git exit 之前，向用户报告剩余 blocking 及证据，由用户决定。
 - suggestion：记为 follow-up，不阻塞交付。
 - Run 失败、超时或取消时，重派一次。仍失败则停在 Git exit 之前并报告 Run ID，不改为自审。

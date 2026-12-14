@@ -13,7 +13,7 @@ description: Proactively route team coding conventions and reusable engineering 
 - 项目没有这两种块但要实现、调试、验证或评审：按技术栈读团队约定；团队 / 外部项目不加载 `preferences/*`。
 - 用户提到 `consumer pattern`、`consumer replay` 或“消费后内部重放”时，先走 `patterns/consumer-delivery-failure-isolation.md` 的恢复图；路径到达 R1／R2 时，再用 `patterns/consumer-owned-retryable-execution-unit.md` 判断执行契约与适用性。用户明确指定其他定义时遵从该定义。普通 `consumer` 一词仍按下方场景信号路由。
 - 按 Pattern Routes 用当前任务场景定位 SOP。先检查事实和约束，再选择解法；不等识别出缺陷或选好技术才加载，不预读无关正文或递归 Related。
-- 新建、复制或扩展 Kubernetes integration 测试环境：读取 `<团队约定>/lintest.md` 的资源预算约束。
+- 新建、复制或扩展 Kubernetes integration 测试环境，或在 integration namespace 中调试、录制、回放或清理环境（包括新建、删除或切换 namespace）：读取 `<团队约定>/lintest.md` 的资源预算和 namespace 约束。
 - 代码实现：读取 `references/structural-checkpoints.md`，按行为阶段执行结构检查。
 - 创建或清理 Git worktree：读取 `references/worktree-lifecycle.md`。
 - 初始化、接入或迁移团队约定链接块、修改约定内容、配置 hook 或接入 `node-test-kit`：读 `references/project-initialization.md`，按已授权目标扫描；范围未定时展示候选并确认。只读校验工程约定和验证能力时读 `references/project-audit.md`。

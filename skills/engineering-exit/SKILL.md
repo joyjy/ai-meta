@@ -1,7 +1,6 @@
 ---
 name: engineering-exit
 description: "Close out implemented source, docs, verification evidence and MR preparation. Use for ee, engineering exit, 工程收尾, 准备提审, 开 MR 前收束, ship this change, or turning a plan into final docs/ADR before opening an MR."
-disable-model-invocation: true
 ---
 
 # engineering-exit
@@ -10,7 +9,7 @@ disable-model-invocation: true
 
 ## Git Exit Authority
 
-显式 `ee` 授权按 flow 对下方交付 scope 执行 commit、push、创建/更新 MR/PR，不重复确认；`prepare-only` 不写 Git，`local-only` 仅本地，其他明确限制优先。gate 失败阻止对应写入。此授权不含破坏性清理、issue/label/release 状态变更、force push 或远端历史改写；merge 只含 `l3` 本地合回 default branch。
+交付授权先看由谁发起：用户显式 `ee` 时，按下方 flow 完整执行。agent 未经用户显式 `ee` 自行发起时，只限全局 Safety Gates 允许的会话（收到用户实现或修复授权，适用验证和指定评审已通过），`l3` 按下方完整执行，`l2` 只推送 topic branch 并创建/更新 MR，`l1` 和 unknown 降为 `prepare-only`。授权内的 commit、push、创建/更新 MR/PR 不重复确认；`prepare-only` 不写 Git，`local-only` 仅本地，其他明确限制优先。gate 失败阻止对应写入。此授权不含破坏性清理、issue/label/release 状态变更、force push 或远端历史改写；merge 只含 `l3` 本地合回 default branch。
 
 从项目 `index.md` 核对 `gitlab.flow`：
 

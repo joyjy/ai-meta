@@ -4,6 +4,7 @@
 
 const { execFileSync } = require('child_process');
 const path = require('path');
+const { isDoorbell } = require('./wake-guard');
 
 // end / error / timeout can all fire; only the first may run the hook, or
 // stdout carries two concatenated JSON objects.
@@ -76,8 +77,10 @@ function run(rawInput) {
 
   // Background task summaries describe tool results, not a new routing request.
   // Keep any user request outside the notification available to the resolver.
-  const prompt = (data.prompt || '').replace(/<task-notification>[\s\S]*?<\/task-notification>/g, '');
-  if (!prompt.trim()) {
+  const prompt = (data.prompt || '').replace(
+    /<(task-notification|agent-message|peer-messages)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '');
+  // The RS doorbell sentence names RS but is no routing request; the turn handles mailbox messages.
+  if (!prompt.trim() || isDoorbell(prompt)) {
     return {};
   }
 

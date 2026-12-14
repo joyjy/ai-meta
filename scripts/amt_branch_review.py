@@ -20,7 +20,7 @@ def evidence(run: Callable, tip: str, default_tip: str) -> dict:
     def read(args):
         result = run(args)
         if result.returncode:
-            raise RuntimeError((result.stderr or result.stdout).strip())
+            raise RuntimeError((result.stderr or result.stdout).strip() or f"git {args[0]} exited {result.returncode}")
         return result.stdout.strip()
 
     ancestor = run(["merge-base", "--is-ancestor", tip, default_tip])
@@ -61,7 +61,16 @@ def evidence(run: Callable, tip: str, default_tip: str) -> dict:
     return result
 
 
-def enrich_repository(report: dict, local: dict, remote_refs: dict, default: str, default_tip: str, run: Callable) -> None:
+def enrich_repository(
+    report: dict,
+    local: dict,
+    remote_refs: dict,
+    default: str,
+    default_tip: str,
+    run: Callable,
+    *,
+    history_fallback: tuple[str, Callable] | None = None,
+) -> None:
     """Add deterministic classifications to all entries, including closed/no-MR branches."""
     report.update(default_branch=default, default_sha=default_tip)
     cache = {}
@@ -80,7 +89,15 @@ def enrich_repository(report: dict, local: dict, remote_refs: dict, default: str
         try:
             for tip in dict.fromkeys(filter(None, (item["local_sha"], item["remote_sha"]))):
                 if tip not in cache:
-                    cache[tip] = evidence(run, tip, default_tip)
+                    try:
+                        cache[tip] = evidence(run, tip, default_tip)
+                    except RuntimeError:
+                        if history_fallback is None:
+                            raise
+                        history_path, run_history = history_fallback
+                        cache[tip] = evidence(run_history, tip, default_tip) | {
+                            "history_source": history_path,
+                        }
                 proofs.append(cache[tip])
         except RuntimeError as error:
             item.update(classification="insufficient_evidence", evidence_error=str(error))
@@ -141,6 +158,8 @@ def render_review(review: dict) -> str:
         rows.extend(["", f"## {e['project']} / {e['branch']}", ""])
         for proof in e.get("evidence", []):
             rows.append(f"提交 `{proof['tip']}`；内容比较：`{proof['coverage']}`。")
+            if proof.get("history_source"):
+                rows.append(f"提交历史来源：`{proof['history_source']}`。")
             rows.extend(f"- `{c['sha'][:10]}` {c['date']} {c['subject']}" for c in proof["commits"])
             if proof.get("commits_truncated"):
                 rows.append("- 提交超过 100 个，明细已截断。")

@@ -1,6 +1,6 @@
 ---
 name: loop-ledger
-description: "Start or resume an authorized, recoverable Codex goal or Claude Code /goal backed by one loop-ledger file. Use for ll, /ll, a confirmed goal offer, or an exact loop-ledger-bound goal; also use automatically for authorized execution needing durable phase tracking, progress reporting, or recovery across turns."
+description: "Start or resume an authorized, recoverable Codex goal or Claude Code /goal backed by one loop-ledger file. Use for ll, /ll, a confirmed goal offer, or an exact loop-ledger-bound goal; also use automatically when authorized work the agent can finish without the user's decisions will not finish in this turn: working through such a list or backlog in batches, a reply that would end with such items still remaining, the user answering a batch report with 继续, or a sustained implement/verify loop. Not for batches the user decides or reviews."
 ---
 
 # loop-ledger
@@ -9,13 +9,13 @@ Turn an authorized task into one recoverable host goal backed by `~/.ai/loop/<se
 
 ## Admission
 
-- Select this skill automatically when an authorized task needs durable phase checkpoints or recovery across turns, including sustained implementation/verification loops. Respect an explicit no-loop preference. Short answers, discussion, and bounded single-step work do not need a ledger; steps or tests alone are insufficient.
-- Skill selection does not grant goal or side-effect authority. Check the active platform's goal-creation rules before compiling or dispatching. If explicit goal authorization is required and absent, explain that exact gate and request only permission to start a goal for the existing scope; never treat implicit selection or ordinary task authorization as that permission.
+- Select this skill automatically when authorized work will not finish in this turn. Concrete signals: the user asks to work through a list or backlog (剩下的 37 条摩擦, 逐条核对); the reply would end by reporting N items still remaining; the user answered a batch report with 继续; a sustained implementation/verification loop. These count only for items the agent can settle without the user: when each batch carries decisions or review for the user, batches are the point, so keep presenting them and do not offer a goal; if only some items need the user, the goal covers the rest and their decisions stay in batches. The scope may have grown mid-session; select at the first signal, not only at task start. Respect an explicit no-loop preference. Short answers, discussion, and bounded single-step work do not need a ledger; steps or tests alone are insufficient.
+- Skill selection does not grant goal or side-effect authority. Check the active platform's goal-creation rules before compiling or dispatching. If explicit goal authorization is required and absent, keep working the current batch, then end the reply with one line asking permission to start a goal for the remaining items of the existing scope (剩下 N 条要我用 ll 开 goal 连续做完吗？); an OK to that line is the authorization; never treat implicit selection or ordinary task authorization as that permission.
 - Reuse an already authorized exact-bound goal. Preserve all scope, Git, deletion, remote-action, and delegation boundaries.
 
 ## Start
 
-- Treat `/ll <task>`, an explicit user task-bearing invocation, or confirmation of the immediately preceding final-form offer to start a goal as authorization. Begin exactly: `先站起来活动一下身体，上个厕所喝点水；我开始 /loop。`
+- Treat `/ll <task>`, an explicit user task-bearing invocation, or confirmation of the immediately preceding final-form offer or goal-offer line as authorization. Begin exactly: `先站起来活动一下身体，上个厕所喝点水；我开始 /loop。`
 - Pause only when a missing choice changes scope, acceptance, destructive or remote action, data model, file layout, compatibility, responsibility, or dispatch target.
 - Derive sparse Goal, Scope, Acceptance, and gate-required final-form fields. Do not display or reconfirm them without a blocker.
 - Write `{"ff": <sparse final-form>}` to a temporary file; run `../../scripts/ll-compile <exact-path> --input <input.json>`; remove that exact file. Never handcraft the contract.

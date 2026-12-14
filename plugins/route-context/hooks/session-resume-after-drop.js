@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// session-resume-after-drop - Claude Code background hook (`async` + `asyncRewake`) on StopFailure, matcher
-// `server_error`. When a turn was cut off because the computer slept or the connection dropped, it waits for
-// the network to come back and wakes the session (exit 2) so the turn continues without the user typing 继续.
+// session-resume-after-drop - Claude Code background hook (`async` + `asyncRewake`) on StopFailure, no matcher:
+// the error type of a network failure is not documented, so the error text decides. When a turn was cut off
+// because the computer slept or the network failed, it waits for the network to come back and wakes the session
+// (exit 2) so the turn continues without the user typing 继续. Other API errors (limits, auth) are left alone.
 // "Back" means `worknet claude-exit` confirms Clash's TUN carries Claude and the exit is the recorded IP;
 // otherwise Claude would leave from the local or a wrong IP. It resumes at most once per interruption, and not
 // at all when the user has typed meanwhile, the exit is wrong or unrecorded, or the network stays down.
@@ -11,7 +12,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const CUT_OFF = /(?:Your computer went to sleep|Connection lost) mid-response/;
+// The texts Claude Code shows for sleep and network failures; the error is the message's last line.
+const CUT_OFF = new RegExp('API Error: (?:Your computer went to sleep mid-response|Connection lost mid-response'
+  + "|Connection dropped \\(ECONNRESET\\)|Can't reach the API server|The response stopped arriving)");
 const DELAY_SECONDS = 20;
 // Each check asks ipleak.net once, so retries stay sparse.
 const NETWORK_RETRY_SECONDS = 30;

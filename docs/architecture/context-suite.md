@@ -11,9 +11,15 @@
 | UserPromptSubmit | `hooks/route-context-user-prompt.js`、`scripts/route_context_resolve.py` | 将项目路径与工具路由解析为 additionalContext（Codex / Claude Code）；规则来自 `route-context.json` |
 | PreInvocation | `hooks/route-context-antigravity.js`、`scripts/route_context_resolve.py` | 在 Antigravity 每轮首次模型调用（`invocationNum === 0`）前注入同一 `<route-context>` systemMessage，避免同轮多步工具调用重复注入 |
 
-Claude Code 与 Antigravity 不安装本插件。`~/.claude/settings.json` 的 UserPromptSubmit hook 直接运行本 checkout 的 `hooks/route-context-user-prompt.js`（SessionStart、Stop、StopFailure 上另有后台 hook 运行 `hooks/session-inbox-wake.js`，等待 RS 会话信箱；StopFailure 的 `server_error` 上运行 `hooks/session-resume-after-drop.js`，断线后经 `worknet claude-exit` 确认出口再自动续跑），`~/.gemini/config/hooks.json` 的 PreInvocation hook 直接运行本 checkout 的 `hooks/route-context-antigravity.js`，三端复用同一解析器。仓库内修改无需重装，新会话即可生效。
+Claude Code 与 Antigravity 不安装本插件。`~/.claude/settings.json` 的 UserPromptSubmit hook 直接运行本 checkout 的 `hooks/route-context-user-prompt.js`（SessionStart、Stop、StopFailure 上另有后台 hook 运行 `hooks/session-inbox-wake.js`，等待 RS 会话信箱；StopFailure 上另运行 `hooks/session-resume-after-drop.js`，睡眠或断网中断后经 `worknet claude-exit` 确认出口再自动续跑），`~/.gemini/config/hooks.json` 的 PreInvocation hook 直接运行本 checkout 的 `hooks/route-context-antigravity.js`，三端复用同一解析器。Claude Code 和 Codex 的 UserPromptSubmit 另运行 `hooks/goal-offer.js`：同一会话第 2 次只回「继续」时，提示 agent 在分批处理已授权清单时于回复末尾提议用 loop-ledger 开 goal 连续做完；每会话只提一次，用户已用 `/goal` 或 ll 时不提，状态放在 `$TMPDIR/ai-meta-goal-offer/`，测试在 `scripts/test_goal_offer.js`。Claude Code 另在 Stop 和 UserPromptSubmit 上运行 `hooks/chinese-reply-check.js`：本回合答复有英文段落时拦下一次要求用中文重写；只是过程说明有英文时，下一回合开头带上例句提醒，测试在 `scripts/test_chinese_reply_check.js`。Codex 的 `~/.codex/hooks.json` 另在 UserPromptSubmit 和 Stop 上运行 `hooks/codex-inbox.js`，认领 RS 会话信箱，见 `docs/runbook/codex-inbox.md`。仓库内修改无需重装，新会话即可生效。
 
-两端的会话信箱共用 `hooks/wake-guard.js` 防止会话互相唤醒不停：自用户上次在该会话输入以来，其他会话的消息已经自动开启 5 轮（Run 结果不计）时，第 5 轮照常送达并告知暂停，之后不再自动唤醒，消息留在 RS 信箱，等用户在该会话输入后再送达。Claude 按会话记录里最近一条 `turnOrigin=human` 判断用户输入；Antigravity 把以 RS 门铃句开头的 `lastUserInput` 视为自动轮次，其余视为用户输入。
+三端的会话信箱共用 `hooks/wake-guard.js`，防止会话互相唤醒不停：
+
+- 从用户上次在该会话输入算起，计算其他会话的消息自动启动的轮数。Run 结果和顾问请求不计入轮数。
+- 第 5 轮照常送达消息，并告知自动唤醒已暂停。
+- 暂停后，消息留在 RS 信箱。用户在该会话输入后，消息再送达。
+- Claude 按会话记录里最近一条 `turnOrigin=human` 判断用户输入。
+- Antigravity 和 Codex 把以 RS 门铃句开头的输入当作自动轮次，其余输入当作用户输入。
 
 套件不会创建业务任务、联网查询 MR、发送评论或改写会话文件。
 

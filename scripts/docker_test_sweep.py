@@ -19,16 +19,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cli_usage  # noqa: E402
 
 CLI = "docker-test-sweep"
-COMMANDS = ["list", "prune", "remove", "usage"]
+COMMANDS = ["list", "stop-stale", "prune", "remove", "usage"]
 SCHEMA = "docker-test-sweep.list.v1"
 PRUNE_SCHEMA = "docker-test-sweep.prune.v1"
+STOP_STALE_SCHEMA = "docker-test-sweep.stop-stale.v1"
 DEFAULT_DAYS = 7
+DEFAULT_STALE_HOURS = 12
 DEFAULT_ROOTS = ["~/Documents/projects", "~/Documents/reference", "~/Documents/me/Projects"]
 STOPPED = {"exited", "created", "dead"}
 PROJECT_LABEL = "com.docker.compose.project"
 ANONYMOUS_LABEL = "com.docker.volume.anonymous"
-VERDICT_ORDER = ["removable", "ask", "keep"]
-VERDICT_TITLE = {"removable": "可删除", "ask": "需要你确认", "keep": "保留"}
+EPHEMERAL_LABEL = "amt.ephemeral"
+VERDICT_ORDER = ["stoppable", "removable", "ask", "keep"]
+VERDICT_TITLE = {"stoppable": "可停止", "removable": "可删除", "ask": "需要你确认", "keep": "保留"}
 KIND_ORDER = ["container", "image", "volume"]
 KIND_TITLE = {"container": "容器", "image": "镜像", "volume": "volume"}
 ROUTE_DOC = "~/.ai/tool-routes.md「Docker 测试产物清理」"
@@ -157,11 +160,12 @@ def item(kind: str, ident: str, name: str, verdict: str, reason: str, last: date
             "last_used": last.isoformat() if last else None, "size": size, "refs": refs or [name]}
 
 
-def plan(days: int, roots: list[str]) -> dict[str, Any]:
+def plan(days: int, roots: list[str], stale_hours: int = DEFAULT_STALE_HOURS) -> dict[str, Any]:
     """Inspect containers, images and volumes once and give each a verdict."""
 
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
+    stale_cutoff = now - timedelta(hours=stale_hours)
     containers = inspect_all("container", ids("ps", "-aq", "--no-trunc"))
     images = inspect_all("image", ids("image", "ls", "-q", "--no-trunc"))
     volumes = inspect_all("volume", ids("volume", "ls", "-q"))
@@ -183,12 +187,29 @@ def plan(days: int, roots: list[str]) -> dict[str, Any]:
     for c in containers:
         labels = c["Config"].get("Labels") or {}
         project, state = labels.get(PROJECT_LABEL), c["State"]["Status"]
-        last = latest(c["State"].get("FinishedAt"), c.get("Created"))
+        ephemeral_opt_in = str(labels.get(EPHEMERAL_LABEL, "")).lower() in ("1", "true", "yes")
         if state not in STOPPED:
-            verdict, reason = "keep", f"状态 {state}"
+            last = latest(c["State"].get("StartedAt"), c.get("Created"))
+            if project and projects[project][0] == "ephemeral":
+                if last and last <= stale_cutoff:
+                    verdict, reason = "stoppable", f"运行超过 {stale_hours} 小时的一次性项目（{projects[project][1]}）"
+                else:
+                    verdict, reason = "keep", f"状态 {state}（{stale_hours} 小时内启动）"
+            elif not project and ephemeral_opt_in:
+                if last and last <= stale_cutoff:
+                    verdict, reason = "stoppable", f"运行超过 {stale_hours} 小时（标记 {EPHEMERAL_LABEL}=true）"
+                else:
+                    verdict, reason = "keep", f"状态 {state}（{stale_hours} 小时内启动）"
+            else:
+                verdict, reason = "keep", f"状态 {state}"
         elif not project:
-            verdict, reason = "ask", "docker run 直接创建的容器，不自动删除"
+            last = latest(c["State"].get("FinishedAt"), c.get("Created"))
+            if ephemeral_opt_in:
+                verdict, reason = by_age("ephemeral", f"标记 {EPHEMERAL_LABEL}=true 的临时容器", last, cutoff, days)
+            else:
+                verdict, reason = "ask", "docker run 直接创建的容器，不自动删除"
         else:
+            last = latest(c["State"].get("FinishedAt"), c.get("Created"))
             verdict, reason = by_age(*projects[project], last, cutoff, days)
         items.append(item("container", c["Id"], c["Name"].lstrip("/"), verdict, reason, last, project))
     gone = {i["id"] for i in items if i["verdict"] == "removable"}
@@ -236,7 +257,8 @@ def plan(days: int, roots: list[str]) -> dict[str, Any]:
         items.append(item("volume", name, name, verdict, reason, last, project))
 
     return {"schema": SCHEMA, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "days": days, "roots": roots, "items": items, "build_cache": build_cache(days)}
+            "days": days, "stale_hours": stale_hours, "roots": roots, "items": items,
+            "build_cache": build_cache(days)}
 
 
 def build_cache(days: int) -> dict[str, Any]:
@@ -262,6 +284,7 @@ def render(result: dict[str, Any]) -> str:
     counts = Counter(i["kind"] for i in items)
     cache = result["build_cache"]
     out = [f"docker-test-sweep list · {result['generated_at']} · 保留期 {result['days']} 天 · "
+           f"超时停机 {result['stale_hours']} 小时 · "
            + " / ".join(f"{KIND_TITLE[k]} {counts[k]}" for k in KIND_ORDER),
            f"构建缓存：共 {cache['size']}，可回收 {cache['reclaimable']}；超过 {result['days']} 天未使用的部分会被清理"]
     for verdict in VERDICT_ORDER:
@@ -283,6 +306,9 @@ def render(result: dict[str, Any]) -> str:
                 last = f" · 最近 {i['last_used'][:10]}" if i["last_used"] else ""
                 size_text = f" · {human(i['size'])}" if i["size"] else ""
                 out.append(f"- {i['name']} · {i['reason']}{last}{size_text}")
+    stoppable = [i["name"] for i in items if i["verdict"] == "stoppable"]
+    if stoppable:
+        out.append(f"\n停止超时一次性容器：\n  docker-test-sweep stop-stale --stale-hours {result['stale_hours']}")
     ask = [i["name"] for i in items if i["verdict"] == "ask"]
     if ask:
         out.append("\n确认后的删除命令：\n  docker-test-sweep remove \\\n" + " \\\n".join(f"    {n}" for n in ask))
@@ -321,6 +347,39 @@ def execute(targets: list[dict[str, Any]], dry_run: bool) -> list[dict[str, Any]
 def system_df() -> list[dict[str, Any]]:
     return [json.loads(line) for line in docker("system", "df", "--format", "{{json .}}").stdout.splitlines()
             if line.strip()]
+
+
+def stop_one(target: dict[str, Any]) -> tuple[bool, str]:
+    try:
+        docker("stop", target["id"])
+    except SweepError as exc:
+        return False, str(exc)
+    return True, ""
+
+
+def stop_stale(days: int, roots: list[str], stale_hours: int, dry_run: bool, output: str | None) -> int:
+    """Stop running ephemeral test containers that have exceeded the stale-hours threshold."""
+
+    result = plan(days, roots, stale_hours)
+    targets = [i for i in result["items"] if i["verdict"] == "stoppable"]
+    results = []
+    for target in targets:
+        label = f"{KIND_TITLE[target['kind']]} {target['name']}"
+        if dry_run:
+            print(f"WOULD STOP {label}")
+            continue
+        ok, error = stop_one(target)
+        print(f"STOPPED {label}" if ok else f"FAILED STOP {label}: {error}")
+        results.append({"kind": target["kind"], "name": target["name"], "ok": ok, "error": error or None})
+    failed = sum(1 for r in results if not r["ok"])
+    if output and not dry_run:
+        report = {"schema": STOP_STALE_SCHEMA, "generated_at": result["generated_at"],
+                  "stale_hours": stale_hours, "plan": result, "results": results}
+        path = Path(output).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    print(f"完成：停止 {len(results) - failed} 项，失败 {failed} 项" if not dry_run else "dry-run：未停止任何容器")
+    return 1 if failed else 0
 
 
 def prune(days: int, roots: list[str], dry_run: bool, output: str | None) -> int:
@@ -364,7 +423,7 @@ def remove(targets: list[str], days: int, roots: list[str], dry_run: bool) -> in
             print(f"REFUSED {target}: 找不到对应的容器、镜像或 volume")
             failed += 1
         for match in matches:
-            if match["verdict"] == "keep":
+            if match["verdict"] in ("keep", "stoppable"):
                 print(f"REFUSED {target}: {match['reason']}")
                 failed += 1
             else:
@@ -383,22 +442,35 @@ def retention_days(value: str) -> int:
     return days
 
 
+def positive_hours(value: str) -> int:
+    hours = int(value)
+    if hours < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return hours
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog=CLI,
         description=("List Docker test artifacts (containers, locally built images, volumes) with cleanup "
-                     "verdicts; prune removes only removable ones plus old build cache. Pulled images, "
-                     f"running containers and named service volumes are never auto-removed. Rules: {ROUTE_DOC}. "
-                     "`usage` prints local call statistics."))
+                     "verdicts; stop-stale stops running ephemeral test containers older than stale-hours; "
+                     "prune removes only removable ones plus old build cache. Pulled images, "
+                     f"non-ephemeral running containers and named service volumes are never auto-removed. "
+                     f"Rules: {ROUTE_DOC}. `usage` prints local call statistics."))
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("list", "prune", "remove"):
+    for name in ("list", "stop-stale", "prune", "remove"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--days", type=retention_days, default=DEFAULT_DAYS,
                          help=f"retention window in days (default {DEFAULT_DAYS})")
         cmd.add_argument("--root", action="append",
                          help="project root for directory-name checks (default ~/Documents/projects, "
                               "~/Documents/reference, ~/Documents/me/Projects)")
+    for name in ("list", "stop-stale"):
+        sub.choices[name].add_argument("--stale-hours", type=positive_hours, default=DEFAULT_STALE_HOURS,
+                                       help=f"stop running ephemeral containers older than N hours (default {DEFAULT_STALE_HOURS})")
     sub.choices["list"].add_argument("--json", action="store_true")
+    sub.choices["stop-stale"].add_argument("--dry-run", action="store_true")
+    sub.choices["stop-stale"].add_argument("--output", help="write plan and stop results as JSON")
     sub.choices["prune"].add_argument("--dry-run", action="store_true")
     sub.choices["prune"].add_argument("--output", help="write plan, results and docker system df as JSON")
     sub.choices["remove"].add_argument("targets", nargs="+", help="container name, image ref/id or volume name")
@@ -417,9 +489,11 @@ def main(argv: list[str] | None = None) -> int:
     roots = [os.path.abspath(os.path.expanduser(r)) for r in (args.root or DEFAULT_ROOTS)]
     try:
         if args.command == "list":
-            result = plan(args.days, roots)
+            result = plan(args.days, roots, args.stale_hours)
             print(json.dumps(result, ensure_ascii=False, indent=1) if args.json else render(result))
             code = 0
+        elif args.command == "stop-stale":
+            code = stop_stale(args.days, roots, args.stale_hours, args.dry_run, args.output)
         elif args.command == "prune":
             code = prune(args.days, roots, args.dry_run, args.output)
         else:

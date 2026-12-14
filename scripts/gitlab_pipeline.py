@@ -36,6 +36,12 @@ class PipelineReader:
             print(f"transient GitLab read failure; retry {attempt + 1}/2", file=sys.stderr)
             time.sleep(min(self.retry_interval, max(0, self.deadline - time.monotonic())))
 
+    def pause(self, interval: float, timeout_message: str) -> None:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(timeout_message)
+        time.sleep(min(interval, remaining))
+
     def command(self, cmd: list[str]):
         return json.loads(self.request(cmd))
 
@@ -92,10 +98,21 @@ def execute(args) -> int:
             project_id = int(pipeline["project_id"])
             pipeline_id = int(pipeline["id"])
         elif args.sha:
-            pipelines = reader.api(f"projects/{project_id}/pipelines?sha={quote(args.sha)}&order_by=id&sort=desc&per_page=1")
-            if not pipelines:
-                raise RuntimeError("no pipeline exists for this SHA")
-            pipeline_id = int(pipelines[0]["id"])
+            endpoint = f"projects/{project_id}/pipelines?sha={quote(args.sha)}&order_by=id&sort=desc&per_page=1"
+            reported = False
+            while True:
+                pipelines = reader.api(endpoint)
+                if not isinstance(pipelines, list):
+                    raise RuntimeError("GitLab SHA pipeline query did not return a list")
+                if pipelines:
+                    pipeline_id = int(pipelines[0]["id"])
+                    break
+                if not waiting:
+                    raise RuntimeError("no pipeline exists for this SHA")
+                if not reported:
+                    print(f"waiting for a pipeline for SHA {args.sha}", file=sys.stderr)
+                    reported = True
+                reader.pause(args.interval, "pipeline creation wait deadline exceeded")
         else:
             pipeline_id = args.pipeline_id
         selection.update(pipeline_id=pipeline_id, pipeline_project_id=project_id)
@@ -131,10 +148,7 @@ def execute(args) -> int:
             if status != last_status:
                 print(f"pipeline {pipeline_id}: {status}", file=sys.stderr)
                 last_status = status
-            remaining = reader.deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("pipeline wait deadline exceeded")
-            time.sleep(min(args.interval, remaining))
+            reader.pause(args.interval, "pipeline wait deadline exceeded")
     except TimeoutError as exc:
         result.update(outcome="timeout", error=str(exc))
         return emit(result, 124)

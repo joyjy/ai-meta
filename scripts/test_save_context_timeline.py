@@ -113,6 +113,32 @@ class SaveContextTimelineTest(unittest.TestCase):
             self.assertEqual(1, data["excluded_control_turn_count"])
             self.assertNotIn("user_points", data)
 
+    def test_thread_id_joins_archived_and_resumed_segments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            thread = "01a1e239-7a1b-7de2-b287-fb0b54bf5f48"
+            first = home / "archived_sessions" / f"rollout-2026-07-23T00-50-00-{thread}.jsonl"
+            resumed = home / "sessions" / f"rollout-2026-07-24T00-50-00-{thread}_resume.jsonl"
+            meta = {"type": "session_meta", "payload": {"id": thread}}
+            original = self.user_message("2026-07-23T01:00:00Z", "first", turn_id="turn-first")
+            self.write_rollout(first, [meta, original])
+            subprocess.run(["zstd", "-q", "--rm", str(first)], check=True)
+            self.write_rollout(resumed, [
+                meta, original,
+                self.user_message("2026-07-24T01:00:00Z", "resumed", turn_id="turn-second"),
+            ])
+            foreign = home / "sessions" / f"rollout-2026-07-25T00-50-00-{thread}-other.jsonl"
+            self.write_rollout(foreign, [
+                {"type": "session_meta", "payload": {"id": thread + "-other"}},
+                self.user_message("2026-07-25T01:00:00Z", "another thread", turn_id="foreign"),
+            ])
+
+            proc = self.run_script("--codex-home", tmp, "--thread-id", thread, "--include-points")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(["turn-first", "turn-second"], [p["turn_id"] for p in data["user_points"]])
+            self.assertEqual("2026-07-24T09:00:00.000+08:00", data["checkpoint_at"])
+
     def test_load_context_turn_with_real_request_is_not_excluded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rollout = Path(tmp) / "rollout.jsonl"
@@ -249,6 +275,12 @@ class SaveContextTimelineTest(unittest.TestCase):
                                   turn_id="tp"),
                 self.user_message("2026-07-23T01:00:00Z", "do work",
                                   turn_id="t1"),
+                {"timestamp": "2026-07-23T01:20:00Z", "type": "response_item",
+                 "payload": {"type": "custom_tool_call_output", "output":
+                             json.dumps({"output": json.dumps({
+                                 "schema": "load-context.projection.v1",
+                                 "route": "hw:migration",
+                             }, indent=2)})}},
                 {"timestamp": "2026-07-23T01:30:00Z", "type": "response_item",
                  "payload": {"type": "function_call_output", "output":
                              "merged workstream cn-email into "
@@ -287,7 +319,8 @@ class SaveContextTimelineTest(unittest.TestCase):
             self.assertEqual(
                 [("codex", "thread-a", "/repo",
                   ["2026-07-23T09:00:00.000+08:00"],
-                  [("2026-07-23T09:30:00.000+08:00", "hw:cn-email", "save-context")]),
+                  [("2026-07-23T09:20:00.000+08:00", "hw:migration", "load-context"),
+                   ("2026-07-23T09:30:00.000+08:00", "hw:cn-email", "save-context")]),
                  ("claude", "s1", "/repo2",
                   ["2026-07-23T10:00:00.000+08:00"],
                   [("2026-07-23T10:01:00.000+08:00", "gtd", "load-context")])],

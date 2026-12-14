@@ -356,14 +356,14 @@ def main() -> int:
 def run_cli() -> int:
     parser = orchestration_parser()
     args, context_args = parser.parse_known_args()
+    # Help must exit before admission, audit dispatch or context writes, never as a checkpoint receipt.
+    if sys.argv[1:] in (["--help"], ["-h"]) or (args.orchestrate and HELP_FLAGS & set(context_args)):
+        return print_orchestrated_help(parser)
     if not args.orchestrate:
         return subprocess.run(
             [sys.executable, str(SCRIPT_DIR / "save_context.py"), *sys.argv[1:]],
             check=False,
         ).returncode
-    # Help must exit before admission, audit dispatch or context writes, never as a checkpoint receipt.
-    if HELP_FLAGS & set(context_args):
-        return print_orchestrated_help(parser)
     if not context_args or context_args[0].startswith("-"):
         parser.error("orchestrated save requires <abbr> before context options")
     if not args.admission_file:

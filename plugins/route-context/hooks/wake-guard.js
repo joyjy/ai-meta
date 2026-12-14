@@ -1,16 +1,22 @@
 // wake-guard - keeps agent sessions from waking each other forever while the user is away.
 // Each session counts the automatic turns that messages from other sessions started since the user last wrote
-// in it (Run results do not count). The WAKE_LIMIT-th such turn still gets its messages, with a note that
-// automatic wake-ups now pause; after it the messages stay in the RS mailbox until the user writes there.
-// Claude finds the user's last input in its transcript; Antigravity tells it apart from the RS doorbell sentence.
+// in it (Run results and consult requests do not count). The WAKE_LIMIT-th such turn still gets its messages, with
+// a note that automatic wake-ups now pause; after it the messages stay in the RS mailbox until the user writes there,
+// consult requests included.
+// A consult request is answered read-only and starts nothing else, so it cannot loop on its own; the answer still
+// counts in the asking session, which keeps a back-and-forth bounded.
+// Claude finds the user's last input in its transcript; Antigravity and Codex tell it apart from the RS doorbell
+// sentence that starts an automatic turn.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const WAKE_LIMIT = 5;
-// The fixed sentence the RS mailbox monitor pastes into an idle Antigravity session.
+// The fixed sentence the RS mailbox monitor sends to wake an idle Antigravity or Codex session.
 const DOORBELL = '（自动门铃：';
+// `@claude 顾问请求：…` or `@antigravity 顾问请求（宣称完成前复核）：…`: leading mentions, then the marker.
+const CONSULT_REQUEST = /^(?:@\S+\s+)*顾问请求[：（]/;
 const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 
 function statePath(self, env = process.env) {
@@ -71,26 +77,35 @@ function claudePaused(self, transcriptPath, env = process.env) {
   return state.wakes >= WAKE_LIMIT;
 }
 
-// Antigravity, first model call of a turn: a turn the user started restarts the count.
-function startAntigravityTurn(self, lastUserInput, env = process.env) {
-  const auto = String(lastUserInput || '').trim().startsWith(DOORBELL);
+function isDoorbell(input) {
+  return String(input || '').trim().startsWith(DOORBELL);
+}
+
+// Antigravity and Codex, start of a turn: a turn the user started restarts the count.
+function startTurn(self, lastUserInput, env = process.env) {
+  const auto = isDoorbell(lastUserInput);
   const state = load(self, env);
   save(self, auto ? { ...state, auto } : { since: Date.now(), wakes: 0, auto }, env);
 }
 
-// Antigravity: paused only inside a turn the doorbell started.
-function antigravityPaused(self, env = process.env) {
+// Antigravity and Codex: paused only inside a turn the doorbell started.
+function turnPaused(self, env = process.env) {
   const state = load(self, env);
   return state.auto && state.wakes >= WAKE_LIMIT;
 }
 
-function antigravityTurnIsAuto(self, env = process.env) {
+function turnIsAuto(self, env = process.env) {
   return load(self, env).auto;
 }
 
-// Count one automatic turn if any message came from another session; returns the note for the last one.
+function isConsultRequest(message) {
+  return typeof message.body === 'string' && CONSULT_REQUEST.test(message.body.trim());
+}
+
+// Count one automatic turn if any message other than a consult request came from another session;
+// returns the note for the last one.
 function countWake(self, messages, env = process.env) {
-  if (!messages.some(message => message.reply)) {
+  if (!messages.some(message => message.reply && !isConsultRequest(message))) {
     return '';
   }
   const state = load(self, env);
@@ -112,6 +127,6 @@ function pausedNote() {
 }
 
 module.exports = {
-  WAKE_LIMIT, DOORBELL, lastHumanInputAt, claudePaused, startAntigravityTurn, antigravityPaused,
-  antigravityTurnIsAuto, countWake, pausedNote,
+  WAKE_LIMIT, DOORBELL, isDoorbell, isConsultRequest, lastHumanInputAt, claudePaused, startTurn, turnPaused, turnIsAuto,
+  countWake, pausedNote,
 };

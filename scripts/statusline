@@ -1,5 +1,5 @@
 #!/bin/bash
-# statusline <claude|antigravity> — status line for Claude Code and Antigravity CLI from their status JSON on stdin:
+# statusline <claude|antigravity|codex> — render a client's status JSON from stdin:
 # dir, git, model, effort, context, 5h/7d quota, cost. A segment is hidden when its field is missing or not a number.
 # Kept light because it runs on every refresh: one jq call renders all segments, git runs once, and the weekly
 # quota cache for agent-pulse is written with shell builtins plus one mv. It always exits 0.
@@ -68,9 +68,12 @@ client=${1:-claude}
      q5: (.rate_limits.five_hour.used_percentage | num), r5: (.rate_limits.five_hour.resets_at | num),
      q7: (.rate_limits.seven_day.used_percentage | num), r7: (.rate_limits.seven_day.resets_at | num)}
   end) as $f |
-  (.context_window.used_percentage | num) as $ctx |
   (.context_window.total_input_tokens | num) as $tok |
   (.context_window.context_window_size | num) as $size |
+  # Share of the model window shown beside it (tok/size). The used_percentage from Claude Code is measured against
+  # the smaller auto-compact window, so it disagrees with the counts; it is only the fallback when they are missing.
+  (if $tok != null and $size != null and $size > 0 then $tok / $size * 100
+   else (.context_window.used_percentage | num) end) as $ctx |
 
   ($f.dir | clean),
   ((if $f.model != "" then " " + dim($f.model) else "" end) +
@@ -107,7 +110,7 @@ printf '%s' "$rest"
 # Weekly quota cache for agent-pulse (<client>-quota.json, schema beacon.<client>-quota.v1); an unchanged value
 # is rewritten at most once a minute.
 beacon="$HOME/Library/Application Support/agent-pulse/beacon"
-if [ -n "$cache" ] && [ -d "$beacon" ]; then
+if [ "$client" != codex ] && [ -n "$cache" ] && [ -d "$beacon" ]; then
   read -r used reset now <<<"$cache"
   dst="$beacon/$client-quota.json"
   prev=

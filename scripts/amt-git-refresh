@@ -342,6 +342,7 @@ def cleanup_repository_branches(
     dry_run: bool,
     remote_dry_run: bool = False,
     lookups: dict[tuple[str, str], object] | None = None,
+    history_repo: Path | None = None,
 ) -> dict[str, object]:
     """Inspect one repository; `lookups` shares GitLab answers between clones of one project."""
     if not dry_run:
@@ -487,9 +488,13 @@ def cleanup_repository_branches(
         report["branches"].append(eligible | {"action": "dry_run"})
         report["skipped"].append(eligible | {"reason": "dry_run"})
 
+    history_fallback = None
+    if history_repo is not None:
+        history_fallback = (str(history_repo), lambda args: run_git(history_repo, args, timeout_seconds))
     review_docs.enrich_repository(
         report, local, remote_refs, default, remote_refs.get(default, ""),
         lambda args: run_git(repo, args, timeout_seconds),
+        history_fallback=history_fallback,
     )
     return report
 
@@ -552,7 +557,9 @@ def cleanup_merged_branches(
             continue
         jobs.append((repo, remote))
 
-    def inspect(repo: Path, remote: GitLabRemote, lookups: dict) -> dict[str, object]:
+    def inspect(
+        repo: Path, remote: GitLabRemote, lookups: dict, history_repo: Path | None
+    ) -> dict[str, object]:
         try:
             return cleanup_repository_branches(
                 repo,
@@ -561,6 +568,7 @@ def cleanup_merged_branches(
                 dry_run=dry_run,
                 remote_dry_run=remote_dry_run,
                 lookups=lookups,
+                history_repo=history_repo,
             )
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             return {
@@ -579,7 +587,24 @@ def cleanup_merged_branches(
 
     def inspect_project(indexed_jobs: list[tuple[int, Path, GitLabRemote]]) -> list[tuple[int, dict]]:
         lookups: dict[tuple[str, str], object] = {}
-        return [(index, inspect(repo, remote, lookups)) for index, repo, remote in indexed_jobs]
+        shallow = set()
+        full_clone = None
+        if len(indexed_jobs) > 1:
+            for _, repo, _ in indexed_jobs:
+                try:
+                    result = run_git(repo, ["rev-parse", "--is-shallow-repository"], timeout_seconds)
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+                if result.returncode != 0:
+                    continue
+                if result.stdout.strip() == "true":
+                    shallow.add(repo)
+                elif result.stdout.strip() == "false" and full_clone is None:
+                    full_clone = repo
+        return [
+            (index, inspect(repo, remote, lookups, full_clone if repo in shallow else None))
+            for index, repo, remote in indexed_jobs
+        ]
 
     projects: dict[GitLabRemote, list[tuple[int, Path, GitLabRemote]]] = {}
     for index, (repo, remote) in enumerate(jobs):

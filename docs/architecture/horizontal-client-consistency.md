@@ -80,9 +80,10 @@ install.sh              发布软链到本机运行态
 ~/.claude/skills/             -> ~/.ai/skills/
 ~/.agents/skills/             -> <maintenance-checkout>/skills/ + registered owner-repo skills
 ~/.codex/plugins/cache/       Codex plugin 安装缓存，本机运行态
-~/.claude/settings.json       本机运行态：status line 指向 ~/.ai/scripts/claude-statusline，Notification hook 指向 ~/.ai/scripts/claude-notify，UserPromptSubmit hook 直接运行本 checkout 的 route-context 脚本，SessionStart / Stop / StopFailure 的后台 hook 运行 session-inbox-wake.js 等待 RS 会话信箱，StopFailure（server_error）另运行 session-resume-after-drop.js 断线续跑
+~/.claude/settings.json       本机运行态：status line 指向 ~/.ai/scripts/claude-statusline，Notification hook 指向 ~/.ai/scripts/claude-notify，UserPromptSubmit hook 直接运行本 checkout 的 route-context 脚本，SessionStart / Stop / StopFailure 的后台 hook 运行 session-inbox-wake.js 等待 RS 会话信箱，StopFailure 另运行 session-resume-after-drop.js，睡眠或断网后续跑
 ~/.gemini/config/hooks.json   本机运行态：PreInvocation hook 直接运行本 checkout 的 route-context-antigravity.js 脚本（每轮首次调用注入 route context；每次调用前经 agent-inbox.js 认领本会话的 RS 信箱和本 cmux surface 的排队消息并注入；连续自动唤醒达到 wake-guard.js 的上限后暂停认领，等用户输入）
 ~/.gemini/antigravity-cli/settings.json 本机运行态：status line 指向 ~/.ai/scripts/antigravity-statusline
+~/.codex/hooks.json           本机运行态：UserPromptSubmit 和 Stop 末尾的 codex-inbox.js 认领本会话的 RS 信箱（回合开始时注入，回合结束时接力一次）；其余条目归 cmux、agent-state 和 route-context
 ```
 
 全局规则分两层。`instructions.md` 是六端共用的 core，各端软链直读，改动立即生效；只对单个客户端有效的规则放该客户端的补充层，不写进 core。现在 Claude Code、Codex 和 Antigravity 有补充层：
@@ -108,7 +109,7 @@ plugin marketplace 和独立 plugin 目录；`~/.codex` 中的安装缓存、启
 
 显式调用策略属于客户端适配元数据。仅允许用户主动运行的 skill 在共享 `SKILL.md` frontmatter 中声明 `disable-model-invocation: true`。Claude 读取这个字段。command 只承载缩写（如 `ee`、`ll`）；全名入口就是 skill 本身，Claude 与 OpenCode 都把 skill 列为 slash 命令，同名 command 会重复，由 `scripts/check-skill-invocation-policies` 拦截。缩写 command 指向仅显式调用的 skill 时，也声明相同字段。Codex 在 skill 目录的 `agents/openai.yaml` 中声明 `policy.allow_implicit_invocation: false`。
 
-`engineering-exit`、`load-context` 和 `save-context` 始终仅显式调用。`agent-doc-hygiene`、`final-form`、`loop-ledger`、`grill`、`review-router`、`steelman` 和 `piggyback` 保留语义触发及 agent 主动路由能力。`loop-ledger` 的自动选择条件与平台 goal 授权检查由其 Admission 规则持有。缩写只存在于用户 command / invocation，不作为第二个 skill identity。
+`load-context` 和 `save-context` 始终仅显式调用。`engineering-exit` 允许 agent 调用，用于全局 Safety Gates 允许的 `l2`、`l3` 自行交付；`l1` 和 flow unknown 未经用户显式 `ee` 时，由该 skill 的授权段降为 `prepare-only`。缩写 `ee` 仍只供用户输入。`agent-doc-hygiene`、`final-form`、`loop-ledger`、`grill`、`review-router`、`steelman` 和 `piggyback` 保留语义触发及 agent 主动路由能力。`loop-ledger` 的自动选择条件与平台 goal 授权检查由其 Admission 规则持有。缩写只存在于用户 command / invocation，不作为第二个 skill identity。
 
 ## Relationships
 

@@ -68,6 +68,36 @@ updated: 2026-07-02
                                        "amt.md").read_text(encoding="utf-8"))
             self.assertIn("wrote", proc.stdout)
 
+    def test_mainline_save_removes_only_confirmed_cleaned_path_from_critical_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            missing = home / "removed.py"
+            present = home / "pending.py"
+            present.symlink_to(missing)
+            context = self.valid_context() + f"""
+## Mainline
+### Doing
+- 仍需检查 `{missing}`。
+### Critical Context
+- 并发探针超时来自测试夹具。临时源码 `{missing}` 已清理。
+- 临时源码 `{present}` 已清理。
+~~~
+临时源码 `{missing}` 已清理。
+~~~
+## Workstreams
+### other
+#### Critical Context
+- 临时源码 `{missing}` 已清理。
+"""
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=context)
+
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            saved = (home / ".ai" / "contexts" / "amt.md").read_text()
+            self.assertEqual(context.replace(
+                f"并发探针超时来自测试夹具。临时源码 `{missing}` 已清理。",
+                "并发探针超时来自测试夹具。临时源码已清理。"), saved)
+
     def test_malformed_context_refuses_to_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -131,6 +161,30 @@ mainline:
                       "  <!-- session:s-2 -->\n\n### 主要工作", third)
         self.assertNotIn("[11:00-11:30]", third)
 
+    def test_timeline_selects_the_requested_year_and_rejects_a_missing_year(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            note = home / "Documents" / "me" / "Daily Notes" / "11" / "11-25.md"
+            note.parent.mkdir(parents=True)
+            first = "# 11月25日\n\n## 2024 周一\n\n### Timeline\n- 旧年份\n\n"
+            current = "## 2026 周三\n\n### Timeline\n- 当前年份\n"
+            note.write_text(first + current, encoding="utf-8")
+            result = self.run_script(
+                home, "amt", "--timeline-only", "--date", "2026-11-25",
+                "--timeline", "[09:00-09:10] 新记录",
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            updated = note.read_text(encoding="utf-8")
+            self.assertEqual(first + current + "- [09:00-09:10] 新记录\n", updated)
+            for validation in ([], ["--validate-only"]):
+                failed = self.run_script(
+                    home, "amt", "--timeline-only", "--date", "2027-11-25",
+                    "--timeline", "[09:00-09:10] 无对应年份", *validation,
+                )
+                self.assertEqual(2, failed.returncode, failed.stderr)
+                self.assertIn("requires exactly one section for 2027", failed.stderr)
+                self.assertEqual(updated, note.read_text(encoding="utf-8"))
+
     def test_validate_only_checks_context_and_timeline_without_writing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -186,13 +240,17 @@ old forum details
 ### other
 preserve other details"""),
                                     encoding="utf-8")
-            payload = """schema: context.workstream.v1
+            missing = home / "removed.py"
+            payload = f"""schema: context.workstream.v1
 state: blocked
 summary: Updated forum
 doing: [finish writer]
 blocked: [missing trigger]
 next_step: validate writer
-details: finish writer
+details: |
+  finish writer
+  ### Critical Context
+  - 并发探针超时来自测试夹具。临时源码 `{missing}` 已清理。
 """
 
             proc = self.run_script(home,
@@ -216,6 +274,8 @@ details: finish writer
             self.assertIn("preserve other details", context)
             self.assertIn("finish writer", context)
             self.assertNotIn("old forum details", context)
+            self.assertIn("并发探针超时来自测试夹具。临时源码已清理。", context)
+            self.assertNotIn(str(missing), context)
 
     def test_unquoted_hash_fails_instead_of_truncating(self) -> None:
         payload = """schema: context.workstream.v1

@@ -23,7 +23,7 @@
 - `gitlab-mr create --title <title> --description-file <file> --target-branch <branch> --yes`
 - `gitlab-mr update <mr> --description-file <file> [--title <title>]`
 - `gitlab-mr update <mr> --title <title>`
-- `gitlab-mr update <mr> --replace <old> <new> [--title <title>]`
+- `gitlab-mr update <mr> --replace <old> <new> [--replace <old> <new> ...] [--title <title>]`
 - `gitlab-mr reviewers add <mr> --user <username> [--expected-head-sha <sha>]`
 - `gitlab-mr comments list <mr> [--state unresolved] [--author <username>]`
 - `gitlab-mr comments add --inline <mr> --file <path> --line <line> --message-file <file>`
@@ -35,7 +35,11 @@
 
 它负责 file-backed MR 描述、reviewer 合并、紧凑 discussions 读取和 positioned discussion；不负责 pipeline。`reviewers add` 按 exact active username 解析用户，保留写入前 readback 到的全部既有 reviewer，可用 `--expected-head-sha` 固定 revision，并使用 JSON `reviewer_ids` 写入后再次 readback；重复调用返回 `already_present` 且不发 PUT。写前确定失败返回 `not_applied`，写请求或写后验证无法定论时返回 `ambiguous`，调用方不得盲重试。使用 `--description-file` 创建和更新 description 时，输入文件只包含人工正文；helper 将其规范化到唯一的 `## User Description` 保护段，更新时保留从 `## PR Type` 开始且带 Managed PR Agent 自动生成脚注的管理尾段，并在写后 readback。既有 Managed PR Agent 尾段前若出现无法归属的未保护正文，helper 会停止而不猜测。当前任务已绑定某个 MR 时，首次 push 前先读取其 `source_branch`，再显式推送 `HEAD:<source_branch>`。MR 子命令不支持的 hostname 通过 `--repo https://<host>/<repo>` 传递，API 则使用 `glab api --hostname`。
 
-`update --replace` 精确替换唯一出现的旧文本。它保留描述中的其他字符，不添加保护标题。旧文本为空、未出现或出现不止 1 次时，命令停止。`--replace` 与 `--description-file` 互斥。含换行或 shell 特殊字符的正文，使用程序参数数组传入，避免 shell 展开。
+远端描述含 `## 发布候选` 且本地文件省略该节时，`update --description-file` 会保留该节，并在写入后回读。需要更新该节时，在本地文件提供同名标题和正文。
+
+`update --replace` 精确替换唯一出现的旧文本。重复提供 `--replace` 时，命令按参数顺序应用各次替换。每次替换都以当前结果为输入。旧文本为空或出现次数不是 1 时，命令在写入前停止。`--replace` 与 `--description-file` 互斥。含换行或 shell 特殊字符的正文，使用程序参数数组传入，避免 shell 展开。
+
+给草稿 MR 改标题时，`update --title` 保留草稿状态。命令在写入后回读草稿状态。
 
 标题和描述通过同一次请求更新。命令只写指定字段，并逐字段回读。`--dry-run` 读取当前 MR，只输出拟写字段。写前再次检查目标字段是否变化。检查不能提供服务端原子锁，检查后仍可能发生竞争。写入或回读失败时，结果标为 ambiguous；先读远端状态，禁止盲目重试。
 
@@ -70,7 +74,7 @@
 
 流水线 ID、`--mr`、`--sha` 三选一。MR IID 和 SHA 要求显式 `-R`。MR URL 自带项目，禁止同时传 `-R`。SHA 必须完整，选择该 SHA 下 ID 最大的流水线。MR 使用 API 的 `head_pipeline`，保留流水线实际所属项目。
 
-MR head pipeline 的 SHA 必须匹配 MR head。合并结果流水线若使用合成 SHA，改用显式 pipeline ID。选择后固定 pipeline ID，不追随新流水线。尚无流水线时，返回明确错误，不等待创建。
+MR head pipeline 的 SHA 必须匹配 MR head。合并结果流水线若使用合成 SHA，改用显式 pipeline ID。选择后固定 pipeline ID，不追随新流水线。`wait --sha` 在总时限内等待该 SHA 出现流水线。没有可选流水线时，`get --sha` 和 MR 选择器返回错误。
 
 `wait` 是同步、有总时限的只读等待。总时限默认 900 秒，包含请求耗时和休眠。轮询默认间隔 10 秒。`manual` 立即返回，禁止当作成功。等待 MR 时会复查 MR SHA 和 head pipeline；变化时返回 `superseded`。`--fail-fast` 在流水线未结束时每次轮询都读取作业，发现不允许失败的作业失败就返回 `outcome=job_failed`，`complete` 为 false，不再等其他作业。等待流水线时默认加上这个参数。长任务的异步接续与回传仍走 tool-routes 的 RS Pipeline 入口。
 
@@ -94,7 +98,7 @@ API 依据：[Pipelines](https://docs.gitlab.com/api/pipelines/)、[Merge reques
 - `l2` 允许 0 人审批（无 All Members 规则也符合）；当项目 pipeline 列表确认为空时，不要求开启成功流水线门禁。已有 pipeline 或适用性未知时仍检查；查询失败不按无 CI 处理。`l1` 保持至少 1 人审批及成功流水线要求。
 - `gitlab.squash` 只在 `l1` / `l2` 使用，缺失时按 `default-on` 检查。没有 `index.md` 或未声明 `gitlab.flow` 时，不从其他文档或 remote namespace 推断。
 - 写回项目索引使用 `--write-index`；手动检查时显式传 `--flow` 和 `--squash`。
-- `--scan-branches` 分页检查既有分支。标准正则为 `^(epic|feat|fix|test|doc|proposal)-`。配置检查和分支扫描共用项目级例外。GitLab 的 `example-org/idp/idp-app-service` 可以额外放行精确分支名 `integration-ontest`。
+- `--scan-branches` 分页检查既有分支。标准正则为 `^(epic|feat|fix|test|doc|proposal)-`。配置检查和分支扫描共用项目级例外。GitLab 的 `example-org/idp/idp-app-service` 和 `example-org/idp/idp-auth-api` 允许精确分支名 `integration-ontest`。
 - 扫描按工具定义的目标正则执行，可用于配置 push rule 前检查存量。默认分支按 [GitLab push rules](https://docs.gitlab.com/user/project/repository/push_rules/) 豁免。扫描仅适用于 `l1` / `l2`，且不能与 `--resolve-only` 合用。
 - 扫描 JSON 放在独立的 `branch_scan`，包含 repo、schema、complete、目标正则、默认分支、count 和 violations。settings 的 status / findings 及索引写回含义不变。发现违规分支时退出 1，查询失败或分页重复时退出 2，不输出完成结果。complete 只表示分页读完，不保证扫描期间远端没有变化。
 - `gitlab-project-lint usage` 输出本地调用统计；不记录参数值。

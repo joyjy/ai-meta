@@ -16,3 +16,18 @@
 源已变化时，停止覆盖，先处理冲突。不要逐步回填中间草稿。
 
 临时副本按全局规则的临时文件条款清理。
+
+## 读取飞书旧版文档
+
+`docs +fetch` 支持新版文档和指向新版文档的 Wiki 链接。旧版文档的 URL 可能含 `/docs/`。若 `drive +inspect` 拒绝该路径，仅把路径段改为 `/doc/`，保留域名和文档 token。`drive +inspect` 返回文件类型和元数据。
+
+如果旧版正文接口返回 `95009`，先核对当前身份的文档读取权限。如果当前身份有导出权限，使用 `drive +export --doc-type doc --token <token> --file-extension docx` 读取本地副本。如果缺少导出权限，由文档所有者提供可访问的新版文档链接或导出副本。
+
+## 验收飞书画板
+
+草稿的 `assessment.status=passed` 只表示本地检查通过。飞书服务端还会解析画板内容。
+
+1. 检查 `docs +create` 返回的 `warnings` 和 `document.new_blocks`。
+2. 用 `docs +fetch --detail with-ids` 回读同一文档。核对画板数量和位置。
+3. 对必须交付的画板，下载缩略图并检查内容。
+4. 如果正文已创建而画板缺失，修复同一文档。若 Mermaid 无法导入，用同一图的 SVG 补写。补写后重复回读和缩略图检查。

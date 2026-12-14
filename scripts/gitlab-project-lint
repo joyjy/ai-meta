@@ -64,9 +64,12 @@ PROTECTED_BRANCH_SETTINGS = {
 }
 BRANCH_NAME_PREFIXES = r"(epic|feat|fix|test|doc|proposal)-"
 DEFAULT_BRANCH_NAME_REGEX = f"^{BRANCH_NAME_PREFIXES}"
+INTEGRATION_ONTEST_BRANCH_NAME_REGEX = f"^(?:{BRANCH_NAME_PREFIXES}|integration-ontest$)"
 PROJECT_BRANCH_NAME_REGEX = {
     "https://gitlab.example.com/example-org/idp/idp-app-service":
-        f"^(?:{BRANCH_NAME_PREFIXES}|integration-ontest$)",
+        INTEGRATION_ONTEST_BRANCH_NAME_REGEX,
+    "https://gitlab.example.com/example-org/idp/idp-auth-api":
+        INTEGRATION_ONTEST_BRANCH_NAME_REGEX,
 }
 GLOBAL_PUSH_USER_EXCEPTIONS = {
     "Arch-CICD-Worker",

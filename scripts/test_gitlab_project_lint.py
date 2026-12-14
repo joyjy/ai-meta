@@ -344,12 +344,14 @@ class GitlabProjectLintTest(unittest.TestCase):
                                    str(path)]), 0)
             self.assertIn("status: SKIP", output.getvalue())
 
-    def test_integration_ontest_is_allowed_only_for_app_service(self):
+    def test_integration_ontest_is_allowed_only_for_listed_project_urls(self):
         repo = "example-org/idp/idp-app-service"
         exact_url = f"https://gitlab.example.com/{repo}"
         extension = r"^(?:(epic|feat|fix|test|doc|proposal)-|integration-ontest$)"
         for url, rule, settings, violations in (
             (exact_url, extension, "PASS", ["integration-ontest-extra"]),
+            ("https://gitlab.example.com/example-org/idp/idp-auth-api",
+             extension, "PASS", ["integration-ontest-extra"]),
             (exact_url, self.mod.DEFAULT_BRANCH_NAME_REGEX, "PASS", ["integration-ontest-extra"]),
             (f"https://another.gitlab.example/{repo}", extension, "CHANGE",
              ["integration-ontest", "integration-ontest-extra"]),

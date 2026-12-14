@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [{
+      "hooks": [{
+        "type": "command",
+        "command": "exec node \"${CLAUDE_PLUGIN_ROOT}/hooks/codex-inbox.js\"",
+        "timeout": 5
+      }]
+    }],
+    "Stop": [{
+      "hooks": [{
+        "type": "command",
+        "command": "exec node \"${CLAUDE_PLUGIN_ROOT}/hooks/codex-inbox.js\"",
+        "timeout": 5
+      }]
+    }]
+  }
+}

@@ -45,9 +45,12 @@ def compose(project: str, wd: Path, files: str = "") -> dict[str, str]:
 
 
 def container(cid: str, status: str, finished: float, labels: dict[str, str], image: str,
-              volumes: tuple[str, ...] = ()) -> dict:
+              volumes: tuple[str, ...] = (), started: float | None = None) -> dict:
+    state: dict[str, str] = {"Status": status, "FinishedAt": ts(finished)}
+    if started is not None:
+        state["StartedAt"] = ts(started)
     return {"Id": cid, "Name": f"/{cid}", "Created": ts(60), "Image": image,
-            "State": {"Status": status, "FinishedAt": ts(finished)}, "Config": {"Labels": labels},
+            "State": state, "Config": {"Labels": labels},
             "Mounts": [{"Type": "volume", "Name": v} for v in volumes]}
 
 
@@ -79,7 +82,11 @@ class DockerTestSweepTest(unittest.TestCase):
                 container("declared", "exited", 30, compose("dev-env", dev, str(dev / "compose.yaml")),
                           "sha256:dev"),
                 container("plain-mysql", "exited", 30, {}, "sha256:mysql"),
-                container("running", "running", 0, {}, "sha256:redis"),
+                container("running", "running", 0, {}, "sha256:redis", started=30),
+                container("running-repo-default", "running", 0, compose("app", app), "sha256:repo", started=30),
+                container("running-stale-e2e", "running", 0, compose("account-e2e-deadbeef", app), "sha256:batch2", started=2),
+                container("running-fresh-e2e", "running", 0, compose("account-e2e-fresh", app), "sha256:batch2", started=0.1),
+                container("running-optin-stale", "running", 0, {"amt.ephemeral": "true"}, "sha256:redis", started=1),
             ],
             "images": [
                 image("sha256:mysql", ["mysql:5.7"], 400, pulled=True),
@@ -143,10 +150,28 @@ class DockerTestSweepTest(unittest.TestCase):
         self.assertEqual(verdicts["plane-data"], "keep")
 
     def test_remove_acts_on_ask_and_refuses_keep(self) -> None:
-        proc = self.run_cli("remove", "verify:local", "plain-mysql", "app-svc:latest")
+        proc = self.run_cli("remove", "verify:local", "plain-mysql", "app-svc:latest", "running-stale-e2e")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("REFUSED app-svc:latest", proc.stdout)
+        self.assertIn("REFUSED running-stale-e2e", proc.stdout)
         self.assertEqual(sorted(self.issued()), ["rm plain-mysql", "rmi verify:local"])
+
+    def test_stop_stale_stops_only_expired_ephemeral_running_containers(self) -> None:
+        output = self.tmp / "stop-report.json"
+        proc = self.run_cli("stop-stale", "--stale-hours", "12", "--output", str(output))
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(sorted(self.issued()), sorted([
+            "stop running-stale-e2e",
+            "stop running-optin-stale",
+        ]))
+        report = json.loads(output.read_text())
+        self.assertEqual(report["schema"], "docker-test-sweep.stop-stale.v1")
+        verdicts = {i["name"]: i["verdict"] for i in report["plan"]["items"]}
+        self.assertEqual(verdicts["running-stale-e2e"], "stoppable")
+        self.assertEqual(verdicts["running-optin-stale"], "stoppable")
+        self.assertEqual(verdicts["running-fresh-e2e"], "keep")
+        self.assertEqual(verdicts["running-repo-default"], "keep")
+        self.assertEqual(verdicts["running"], "keep")
 
 
 if __name__ == "__main__":

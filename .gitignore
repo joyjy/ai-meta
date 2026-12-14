@@ -2,7 +2,9 @@
 .ai
 __pycache__/
 .playwright-cli/
-tmp/
+tmp/*
+# RS 只能观测未被忽略的文件；周报草稿写在这里，--effect change 才能看到变更
+!tmp/collab-weekly/
 
 # Local experiments no longer published as repo features
 /index.md

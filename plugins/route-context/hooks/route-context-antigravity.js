@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 // route-context - PreInvocation adapter for Antigravity (~/.gemini/config/hooks.json).
 // Route context runs only on invocationNum === 0, so each user turn injects it at most once.
-// Messages other sessions left for this conversation are injected before every model call (see agent-inbox.js),
-// except in a doorbell-started turn after wake-guard.js has paused automatic wake-ups.
+// cmux agent messages addressed to this surface are injected before every model call (see agent-inbox.js). The RS chat
+// mailbox is claimed by the hook RS ships (`scripts/rs hooks install`), not here: two claimers would split it.
 
 const { execFileSync } = require('child_process');
 const path = require('path');
-const { takeRsMessages, takeCmuxMessages, renderMessages } = require('./agent-inbox');
-const guard = require('./wake-guard');
+const { callBudget, takeCmuxMessages, renderMessages } = require('./agent-inbox');
 
 function readStdin(done) {
   let input = '';
@@ -72,24 +71,11 @@ function run(rawInput) {
   } catch (_error) {
     return {};
   }
-  return hookOutput([...peerMessages(data), routeContext(data)]);
+  return hookOutput([...peerMessages(), routeContext(data)]);
 }
 
-function peerMessages(data) {
-  const self = data.conversationId ? `antigravity:${data.conversationId}` : '';
-  if (!self) {
-    return [renderMessages(takeCmuxMessages())];
-  }
-  const first = data.invocationNum === undefined || data.invocationNum === 0;
-  if (first) {
-    guard.startAntigravityTurn(self, data.lastUserInput);
-  }
-  if (guard.antigravityPaused(self)) {
-    return first ? [guard.pausedNote()] : [];
-  }
-  const rs = takeRsMessages(self);
-  const note = first && guard.antigravityTurnIsAuto(self) ? guard.countWake(self, rs) : '';
-  return [renderMessages([...rs, ...takeCmuxMessages()]), note];
+function peerMessages() {
+  return [renderMessages(takeCmuxMessages())];
 }
 
 function routeContext(data) {
@@ -106,6 +92,11 @@ function routeContext(data) {
     return '';
   }
 
+  // Runs after the mailboxes are claimed, so it only gets the time they left: a hook killed now loses those messages.
+  const timeout = callBudget(3000);
+  if (!timeout) {
+    return '';
+  }
   try {
     const resolver = path.join(pluginRoot(), 'scripts', 'route-context-resolve');
     const output = execFileSync(resolver, [
@@ -115,7 +106,7 @@ function routeContext(data) {
       prompt,
     ], {
       encoding: 'utf8',
-      timeout: 3000,
+      timeout,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const result = JSON.parse(output);

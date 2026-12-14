@@ -154,7 +154,9 @@ class GitlabMrTest(unittest.TestCase):
             "## PR Type\n\nEnhancement\n\n## Description\n\n- 自动摘要\n\n---\n\n"
             "*此描述由 Managed PR Agent PR Agent AI 自动生成*")
         protected = "## User Description\n\n新内容"
-        expected = f"{protected}\n\n{tail}"
+        backlink = "## 发布候选\n\n- https://gitlab.example.com/release/track/-/issues/42"
+        current = f"## User Description\n\n旧内容\n\n{backlink}\n\n{tail}"
+        expected = f"{protected}\n\n{backlink}\n\n{tail}"
         with tempfile.TemporaryDirectory() as tmp:
             description_file = Path(tmp) / "description.md"
             description_file.write_text("新内容", encoding="utf-8")
@@ -170,8 +172,8 @@ class GitlabMrTest(unittest.TestCase):
                 mock.patch.object(
                     self.mod, "glab_api",
                     side_effect=[
-                        {"description": tail},
-                        {"description": tail},
+                        {"description": current},
+                        {"description": current},
                         {"description": expected},
                     ],
                 ),
@@ -182,6 +184,16 @@ class GitlabMrTest(unittest.TestCase):
 
         put.assert_called_once_with(
             "projects/group%2Fproject", "12", {"description": expected}, "gitlab.example.com")
+
+    def test_release_candidate_section_stops_at_the_next_peer_heading(self):
+        old = "## User Description\n\n## 发布候选\n\n旧反链\n\n## 历史\n\n旧正文"
+        sample = "新正文\n\n~~~markdown\n## 发布候选\n示例\n~~~"
+        kept, _ = self.mod.compose_updated_description(old, sample)
+        self.assertEqual(f"## User Description\n\n{sample}\n\n## 发布候选\n\n旧反链", kept)
+        updated, _ = self.mod.compose_updated_description(old, "## 发布候选\n\n新反链")
+        self.assertEqual("## User Description\n\n## 发布候选\n\n新反链", updated)
+        with self.assertRaisesRegex(RuntimeError, "close its code block"):
+            self.mod.compose_updated_description(old, "~~~markdown\n示例")
 
     def test_update_aborts_when_description_changes_before_write(self):
         tail = (

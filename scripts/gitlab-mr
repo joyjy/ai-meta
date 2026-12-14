@@ -24,6 +24,7 @@ COMMANDS = [
     "create", "update", "reviewers add", "comments list", "comments add", "comments reply", "usage",
 ]
 MR_URL_RE = re.compile(r"^/(?P<repo>.+?)/-/merge_requests/(?P<iid>\d+)(?:/.*)?$")
+DRAFT_TITLE_RE = re.compile(r"^\s*(?:draft:|\[draft\]|\(draft\))", re.IGNORECASE)
 USER_DESCRIPTION_HEADING = "## User Description"
 LICLOUD_TAIL_HEADING = "## PR Type"
 LICLOUD_FOOTER_MARKER = "Managed PR Agent PR Agent AI 自动生成"
@@ -234,6 +235,32 @@ def split_licloud_tail(value: str) -> tuple[str, str]:
     return prefix, tail
 
 
+def release_candidate_section(value: str) -> str:
+    lines = value.splitlines()
+    headings = []
+    fence = ""
+    for index, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        elif re.match(r"^ {0,3}#{1,2}[ \t]", line):
+            headings.append(index)
+    candidates = [
+        (index, headings[pos + 1] if pos + 1 < len(headings) else len(lines))
+        for pos, index in enumerate(headings)
+        if re.fullmatch(r"##[ \t]+发布候选(?:[ \t]+#+)?", lines[index].strip())
+    ]
+    if len(candidates) > 1:
+        raise RuntimeError("cannot determine a unique 发布候选 description section")
+    if not candidates:
+        return ""
+    start, end = candidates[0]
+    return "\n".join(lines[start:end]).rstrip()
+
+
 def compose_updated_description(current: str, human: str) -> tuple[str, str]:
     protected = protect_user_description(human)
     prefix, managed_tail = split_licloud_tail(current)
@@ -243,6 +270,12 @@ def compose_updated_description(current: str, human: str) -> tuple[str, str]:
             raise RuntimeError(
                 "existing MR has unprotected content before the Managed PR Agent-managed tail; "
                 "refusing to guess which content is human")
+    if not release_candidate_section(protected):
+        release_candidate = release_candidate_section(prefix)
+        if release_candidate:
+            protected = f"{protected}\n\n{release_candidate}"
+            if release_candidate_section(protected) != release_candidate:
+                raise RuntimeError("description-file must close its code block before the 发布候选 section")
     final = protected
     if managed_tail:
         final = f"{protected}\n\n{managed_tail}"
@@ -559,6 +592,15 @@ def cmd_create(args: argparse.Namespace) -> int:
     return 0
 
 
+def mr_is_draft(mr: dict[str, Any]) -> bool:
+    state = mr.get("draft")
+    if state is None:
+        state = mr.get("work_in_progress")
+    if isinstance(state, bool):
+        return state
+    return bool(DRAFT_TITLE_RE.match(str(mr.get("title") or "")))
+
+
 def cmd_update(args: argparse.Namespace) -> int:
     title = args.title
     if not (args.description_file or args.replace or title is not None):
@@ -576,19 +618,23 @@ def cmd_update(args: argparse.Namespace) -> int:
         human = read_text_arg(args.description_file, "description")
         payload["description"], managed_tail = compose_updated_description(current_description, human)
     elif args.replace:
-        old, new = args.replace
-        if not old or current_description.count(old) != 1:
-            raise RuntimeError("--replace OLD must be non-empty and occur exactly once in the current description")
-        payload["description"] = current_description.replace(old, new, 1)
+        description = current_description
+        for old, new in args.replace:
+            if not old or description.count(old) != 1:
+                raise RuntimeError("--replace OLD must be non-empty and occur exactly once in the current description")
+            description = description.replace(old, new, 1)
+        payload["description"] = description
+    draft = title is not None and mr_is_draft(current)
     if title is not None:
-        payload["title"] = title
+        payload["title"] = f"Draft: {title}" if draft and not DRAFT_TITLE_RE.match(title) else title
     if args.dry_run:
         print(json.dumps({"mr": mr.__dict__, **payload,
                           "preserves_licloud_tail": bool(managed_tail)}, ensure_ascii=False, indent=2))
         return 0
     latest = glab_api(endpoint, hostname=mr.hostname)
     # Compare exact changed fields: normalization would hide concurrent whitespace edits.
-    if any(str(latest.get(key) or "") != str(current.get(key) or "") for key in payload):
+    title_state_changed = title is not None and mr_is_draft(latest) != draft
+    if title_state_changed or any(str(latest.get(key) or "") != str(current.get(key) or "") for key in payload):
         raise RuntimeError("MR fields changed while preparing the update; rerun to avoid overwriting concurrent content")
     if all(str(latest.get(key) or "") == value for key, value in payload.items()):
         outcome = "unchanged"
@@ -599,6 +645,8 @@ def cmd_update(args: argparse.Namespace) -> int:
             readback = glab_api(endpoint, hostname=mr.hostname)
             if any(str(readback.get(key) or "") != value for key, value in payload.items()):
                 raise RuntimeError("readback differs from the requested fields")
+            if draft and not mr_is_draft(readback):
+                raise RuntimeError("draft state changed after the title update")
         except Exception as exc:
             raise RuntimeError(f"MR update outcome ambiguous; inspect the MR before retrying: {exc}") from exc
         outcome = "updated"
@@ -858,9 +906,9 @@ def build_parser() -> argparse.ArgumentParser:
     description.add_argument(
         "--description-file", help="Read human-authored MR description from this Markdown file.")
     description.add_argument(
-        "--replace", nargs=2, metavar=("OLD", "NEW"),
-        help="Replace one exact, unique substring without changing description structure.")
-    update.add_argument("--title", help="Update the title, optionally together with the description.")
+        "--replace", action="append", nargs=2, metavar=("OLD", "NEW"),
+        help="Replace an exact, unique substring. Repeat to apply replacements in order.")
+    update.add_argument("--title", help="Update the title while preserving an existing draft status.")
     update.add_argument(
         "--dry-run", action="store_true",
         help="Print the composed description without updating GitLab.")

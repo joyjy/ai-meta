@@ -26,6 +26,7 @@ Do not switch executors merely because the first call failed. First classify the
 - A Live Copilot request to guide or watch the user's operation authorizes read-only borrowing of the active target. Resolve its expected URL or site from task evidence, use the executor's active-tab binding, and take the first snapshot. If the active tab does not match the exact target, ask the user to foreground or share that page before one retry. Other workflows default to a new task-owned tab unless the user explicitly refers to the current/open/visible page.
 - Bind and report whether the current tab is task-owned or borrowed. Never close a borrowed tab. Call `close_session` only when the user explicitly asks to close the task's tabs.
 - Treat the WebBridge daemon as shared runtime. Starting it idempotently is recovery; stopping, restarting, upgrading, or uninstalling it requires the user's explicit request.
+- If a tall element's selector screenshot shows only the page background, keep the same WebBridge tab. Read the element's document coordinates with `getBoundingClientRect()` and add `scrollX` and `scrollY` to its origin. Call CDP `Page.captureScreenshot` with that CSS-pixel `clip`, `scale: 1`, and `captureBeyondViewport: true`. Save the returned image locally and inspect the content and dimensions. Use the current device pixel ratio when comparing image dimensions with the CSS rectangle.
 
 ## Action Budget And Readback
 

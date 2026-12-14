@@ -11,9 +11,7 @@ Run one evidence-backed pass after implementation checks. Treat the current evid
 
 ## Review Prior And Questions
 
-Identify a change-specific failure hypothesis grounded in the current diff, consumer path, or lifecycle. Treat it as a hypothesis to verify, not an assumed defect or a required opening phrase.
-
-Check which completion claim could exceed the available evidence; if none does, report that without inventing a proof gap.
+Trace each affected real consumer from entry to the claimed outcome. List every implicit precondition, postcondition, or invariant the outcome materially depends on. State when each condition must hold and what would break if it failed. If direct evidence already covers every such condition, report that without inventing a proof gap.
 
 Then select one or two lenses that can materially change readiness:
 
@@ -21,6 +19,12 @@ Then select one or two lenses that can materially change readiness:
 2. Which claim still relies on source structure, a mock, fixture, convention, inference, or a constrained environment instead of direct observation?
 3. Which result depends on human perception, business judgment, real credentials, production state, or an irreversible action that the agent cannot safely prove?
 4. Did the change fix the owning source or contract with the simplest in-scope solution instead of patching a downstream symptom or adding speculative compatibility or process?
+
+Try to disprove each claim with a concrete, reachable input, state, dependency failure, or event order. To prove an invariant over changing state, state the allowed initial states and transitions, then show that it holds initially and that each allowed transition preserves it. Exhaustive checking of a finite model can establish the invariant within that model. State the assumptions that connect the proof to the reviewed implementation.
+
+Record each claim as `proved` with the argument and its scope, `disproved` with the counterexample, or `unverified` with the missing evidence. A passing example establishes what held on that run. An invariant supported only by passing examples remains `unverified`.
+
+The invariant check is adapted from [Lauren Tan's prompt](https://x.com/poteto/status/2126754224843473374).
 
 ## Proof Boundary
 

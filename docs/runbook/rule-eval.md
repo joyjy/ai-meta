@@ -33,12 +33,11 @@ tags: [ai-meta, rule-eval, rollerskate, skill-verification]
   "arms": {"baseline": "rules/baseline.md", "candidate": "rules/candidate.md"},
   "agents": [
     {"id": "codex", "ref": "agent:codex", "model": "gpt-6-astra", "effort": "medium", "target": true},
-    {"id": "claude", "ref": "agent:claude"},
     {"id": "pids", "ref": "agent:pi-ds"}
   ],
   "samples": 2,
   "timeout_seconds": 3600,
-  "scenarios": [{"id": "receipt", "choices": ["A", "B", "C", "D"], "expected": "C", "holdout": false}]
+  "scenarios": [{"id": "receipt", "choices": ["A", "B", "C", "D"], "expected": "C", "holdout": true}]
 }
 ```
 
@@ -76,8 +75,7 @@ tags: [ai-meta, rule-eval, rollerskate, skill-verification]
 
 - 一个场景只测一个选择点，不代表长上下文中的真实表现。`pass` 只说明在冻结输入下选得对。
 - Skill Verification Trace 的「RS 实验」只把 `pass` 记为通过，`split` 按未通过记录。
-- 节点启动时是否加载全局 `instructions.md`，取决于 agent。2026-11-09 的探针 `~/.ai/rule-evals/isolation-probe` 显示：`agent:codex` 和 `agent:pi-ds` 会加载，`agent:claude` 以 `--safe-mode` 启动，不加载。
-- 测 skill、reference 或 tool-route 文本时，两组都带着同一份全局规则，与真实运行一致。claude 节点比真实运行少一层全局规则。
-- 测 `instructions.md` 本身时，codex 和 pids 的两组都带着当前版全文，结果无效。只有 claude 节点的结果可用。
+- 冻结模型或推理强度时，使用已登记的无头 Codex 或 Pi。Claude Code 现在通过绑定会话执行。
+- 测 skill、reference 或工具路线时，让两组加载同一份全局规则。测 `instructions.md` 本身时，先用隔离探针确认两组各自只加载目标版本。
 - 规则文本以文件形式放进 workspace，所以只证明内容差异，不证明客户端发现并加载了 skill。
 - RS DAG 没有汇总节点：一个节点失败会阻塞结果节点，所以 collect 直接读取每个节点。

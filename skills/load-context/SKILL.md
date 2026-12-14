@@ -16,7 +16,9 @@ Never infer abbr from context filenames, fuzzy matches or code-only directories.
 
 Bare `<abbr>` selects mainline. Only explicit `<abbr>:<workstream>` selects a workstream, even if only one is active.
 
-The `load-context.projection.v1` result carries `goal`, `selected` (the route's YAML record), `markdown` (its section; `null` when the heading is absent), mainline-only `workstreams` names/states/summaries, and `temporary_paths`. It is the only load input: do not cat or re-parse the context file.
+The `load-context.projection.v1` result carries `goal`, `selected` (the route's YAML record), `markdown` (its section; `null` when the heading is absent), mainline-only `workstreams` names/states/summaries, `temporary_paths`, and `session_registration`. It is the only load input: do not cat or re-parse the context file.
+
+`session_registration` reports the script's best-effort `rs session note --context <route>` on the calling agent session, so peers can resolve it with `rs session find <route>`. Do not repeat or repair it during load.
 
 ## Paths And Read Boundary
 
@@ -70,6 +72,7 @@ Health findings are advisory, never authorize changes, and block recovery only w
 临时产物：<仅选中 route 的登记；给出 exact path 和 purpose；区分存在与仍需保留；仅记录已明确过时项的路径/清单和原因；失效登记已移除时可简报数量>
 健康提示：<仅触发 health branch 且有问题时，最多 1-3 条>
 摩擦候选：<仅 actionable_count > 0 时写 N 条待下次 save-context 结算>
+会话登记：<仅 session_registration.status=failed 时写一行原因>
 仓库维护提示：<按 Repo Maintenance Reminder；零问题省略>
 ```
 

@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+
+from gitlab_pipeline import PipelineReader
 
 SCRIPTS = Path(__file__).resolve().parent
 FAKE_GLAB = '''#!/usr/bin/env python3
@@ -73,6 +76,7 @@ class GitlabWorkflowTest(unittest.TestCase):
     def test_sha_wait_uses_pinned_pipeline_and_paginates_jobs(self):
         proc, state = self.call('gitlab-ci', ['wait', '--sha', SHA, '-R', 'g/p', '--interval', '0.001'], [
             {'response': PROJECT},
+            {'expect': [f'projects/7/pipelines?sha={SHA}&order_by=id&sort=desc&per_page=1'], 'response': []},
             {'expect': [f'projects/7/pipelines?sha={SHA}&order_by=id&sort=desc&per_page=1'], 'response': [PIPELINE]},
             {'expect': ['projects/7/pipelines/81'], 'response': {**PIPELINE, 'status': 'running'}},
             {'expect': ['projects/7/pipelines/81'], 'response': PIPELINE},
@@ -131,12 +135,18 @@ class GitlabWorkflowTest(unittest.TestCase):
                 self.assertFalse(state['steps'])
 
     def test_wait_retry_delay_respects_total_deadline(self):
-        proc, state = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p', '--timeout', '0.4'], [
-            {'response': PROJECT}, {'code': 1, 'error': 'TLS handshake timeout'},
-        ])
-        self.assertEqual(124, proc.returncode, proc.stderr)
-        self.assertEqual('timeout', json.loads(proc.stdout)['outcome'])
-        self.assertFalse(state['steps'])
+        failure = subprocess.CompletedProcess([], 1, '', 'TLS handshake timeout')
+        reader = PipelineReader(deadline=10, retry_interval=3)
+        with (
+            mock.patch('gitlab_pipeline.subprocess.run', return_value=failure) as run,
+            mock.patch('gitlab_pipeline.time.monotonic', side_effect=[8, 9, 10]),
+            mock.patch('gitlab_pipeline.time.sleep') as sleep,
+            mock.patch('gitlab_pipeline.sys.stderr'),
+        ):
+            with self.assertRaises(TimeoutError):
+                reader.api('projects/7/pipelines/81')
+        sleep.assert_called_once_with(1)
+        self.assertEqual(1, run.call_count)
 
     def test_manual_pipeline_is_not_success(self):
         proc, _ = self.call('gitlab-ci', ['wait', '81', '-R', 'g/p'], [
@@ -177,16 +187,17 @@ class GitlabWorkflowTest(unittest.TestCase):
         self.assertFalse(state['steps'])
         self.assertTrue(all('--input' not in call['args'] for call in state['calls']))
 
-    def test_title_and_exact_description_share_one_write(self):
+    def test_draft_title_and_ordered_replacements_share_one_write(self):
         # Legacy Managed PR Agent tails lack the footer required by --description-file.
-        before = {'title': 'Before', 'description':
-                  'Colleague\r\n\n## Release Candidate\nold\n\n## PR Type\nEnhancement\n\n## Description\n  managed tail\n'}
-        after = {'title': 'After', 'description': before['description'].replace('old', 'new')}
+        before = {'title': 'Draft: Before', 'draft': True, 'description':
+                  'Colleague\r\n\n## Release Candidate\nversion=old\n\n## PR Type\nEnhancement\n\n## Description\n  managed tail\n'}
+        after = {'title': 'Draft: After', 'description': before['description'].replace('version=old', 'version=new')}
         proc, state = self.call('gitlab-mr', ['update', '12', '-R', 'g/p', '--hostname', 'gitlab.example',
-                                          '--title', 'After', '--replace', 'old', 'new'], [
+                                          '--title', 'After', '--replace', 'version=old', 'version=interim',
+                                          '--replace', 'version=interim', 'version=new'], [
             {'response': before}, {'response': before},
             {'expect': ['PUT', '--header', 'Content-Type: application/json'], 'response': after},
-            {'response': {**after, 'squash': False}},
+            {'response': {**after, 'draft': True, 'squash': False}},
         ])
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual(after, state['calls'][2]['body'])
@@ -203,6 +214,17 @@ class GitlabWorkflowTest(unittest.TestCase):
                 proc, state = self.call('gitlab-mr', ['update', '12', '-R', 'g/p', '--replace', 'old', 'new'], steps)
                 self.assertEqual(1, proc.returncode)
                 self.assertTrue(all('--input' not in c['args'] for c in state['calls']))
+
+    def test_title_readback_checks_that_draft_was_preserved(self):
+        before = {'title': '[Draft] Before', 'draft': True}
+        after = {'title': 'Draft: After', 'draft': False}
+        proc, state = self.call('gitlab-mr', ['update', '12', '-R', 'g/p', '--title', 'After'], [
+            {'response': before}, {'response': before},
+            {'expect': ['PUT'], 'response': after}, {'response': after},
+        ])
+        self.assertEqual(1, proc.returncode)
+        self.assertIn('draft state changed', proc.stderr)
+        self.assertEqual({'title': 'Draft: After'}, state['calls'][2]['body'])
 
     def test_failed_update_readback_is_ambiguous_without_retry(self):
         before = {'title': 'Before', 'description': 'keep'}

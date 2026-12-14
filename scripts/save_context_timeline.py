@@ -158,13 +158,17 @@ def open_rollout(path: Path) -> Iterator[TextIO]:
         yield io.TextIOWrapper(proc.stdout, encoding="utf-8")
     finally:
         proc.stdout.close()
-        proc.wait()
+        code = proc.wait()
+    if code:
+        raise TimelineError(f"could not read compressed rollout {path}: zstd exited {code}")
 
 
 def codex_candidates(
         path: Path,
         requested_thread_id: str | None,
         observe: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        allow_empty: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Collect role=user response messages from a Codex rollout."""
     thread_id = requested_thread_id
@@ -207,7 +211,7 @@ def codex_candidates(
 
     if not thread_id:
         raise TimelineError("thread id not found in rollout metadata")
-    if not candidates:
+    if not candidates and not allow_empty:
         raise TimelineError("no role=user messages found in rollout")
     return thread_id, candidates
 
@@ -357,7 +361,7 @@ def route_events_from_text(text: str, at: Any) -> list[dict[str, str]]:
     """Return routes printed by load-context or save-context in a tool output."""
     if not isinstance(at, str) or not text:
         return []
-    text = text.replace('\\"', '"')
+    text = text.replace('\\"', '"').replace("\\n", "\n")
     events = [{"at": at, "route": match.group(1), "via": "load-context"}
               for match in LOAD_ROUTE_RE.finditer(text)]
     for match in SAVE_ROUTE_RE.finditer(text):
@@ -491,13 +495,16 @@ def cache_path() -> Path:
     return root.expanduser() / CLI / "sessions.json"
 
 
+def codex_rollouts(codex_home: Path) -> Iterator[Path]:
+    for root in (codex_home / "sessions", codex_home / "archived_sessions"):
+        for pattern in ("*.jsonl", "*.jsonl.zst"):
+            yield from root.rglob(pattern)
+
+
 def session_files(codex_home: Path, claude_projects: Path,
                   since: float) -> list[tuple[str, Path]]:
     """List transcripts modified at or after `since`; older files cannot hold the range."""
-    files = [("codex", path) for root in (codex_home / "sessions",
-                                          codex_home / "archived_sessions")
-             for pattern in ("*.jsonl", "*.jsonl.zst")
-             for path in root.rglob(pattern)]
+    files = [("codex", path) for path in codex_rollouts(codex_home)]
     files += [("claude", path) for path in claude_projects.glob("*/*.jsonl")]
     return [(client, path) for client, path in sorted(files, key=lambda item: str(item[1]))
             if path.stat().st_mtime >= since]
@@ -597,9 +604,27 @@ def collect(args: argparse.Namespace) -> tuple[str, list[dict[str, Any]]]:
         except ValueError as exc:
             raise TimelineError(str(exc)) from exc
         return claude_candidates(path, session_id)
-    path = locate_rollout(
-        Path(args.codex_home).expanduser(), args.rollout, args.thread_id)
-    return codex_candidates(path, args.thread_id)
+    codex_home = Path(args.codex_home).expanduser()
+    if args.rollout:
+        path = locate_rollout(codex_home, args.rollout, None)
+        return codex_candidates(path, None)
+
+    thread_id = args.thread_id
+    filename = re.compile(rf"(?:^|-){re.escape(thread_id)}(?:_[A-Za-z0-9-]+)?\.jsonl(?:\.zst)?$")
+    paths = sorted(path for path in codex_rollouts(codex_home) if filename.search(path.name))
+    if not paths:
+        raise TimelineError(f"rollout not found for thread id: {thread_id}")
+
+    candidates = []
+    for path in paths:
+        try:
+            actual_thread_id, segment = codex_candidates(path, None, allow_empty=True)
+        except OSError as exc:
+            raise TimelineError(f"could not read rollout {path}: {exc}") from exc
+        if actual_thread_id != thread_id:
+            raise TimelineError(f"rollout thread id differs from {thread_id}: {path}")
+        candidates.extend(segment)
+    return thread_id, candidates
 
 
 def main() -> int:
@@ -631,7 +656,7 @@ def main() -> int:
     source.add_argument(
         "--thread-id",
         help=
-        "Codex thread/session id to locate under sessions and archived_sessions",
+        "Codex thread/session id; combine matching segments under sessions and archived_sessions",
     )
     source.add_argument(
         "--claude-session",

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Select one load-context route projection from a context.v3 snapshot.
 
-Read-only: it never writes the context, prunes registrations or refreshes remote state. The
-load-context skill owns route rules, presentation and the follow-up probes.
+It never writes the context, prunes registrations or refreshes remote state. Its one write is
+best effort: after a successful select it records the loaded route on the calling agent session
+in Rollerskate (`rs session note --context`), so `rs session find <route>` can name that session.
+The load-context skill owns route rules, presentation and the follow-up probes.
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ COMMANDS = ["select", "usage"]
 SCHEMA = "load-context.projection.v1"
 TEMP_ROOTS = ("/private/tmp/", "/tmp/", "/private/var/folders/", "/var/folders/")
 BACKTICK_PATH_RE = re.compile(r"`(/[^`\s]+)`")
+SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID")
+RS_TIMEOUT_SECONDS = 30
 
 
 class LoadError(Exception):
@@ -93,6 +97,31 @@ def temporary_paths(markdown: str) -> list[dict[str, Any]]:
     return results
 
 
+def register_session(route: str) -> dict[str, Any]:
+    """Record the route on the calling agent session in RS; never fails the load."""
+    if not any(os.environ.get(name, "").strip() for name in SESSION_ENV):
+        return {"status": "skipped", "reason": "no_agent_session"}
+    rs = Path.home() / "Documents" / "me" / "Projects" / "rollerskate" / "scripts" / "rs"
+    if not os.access(rs, os.X_OK):
+        return {"status": "skipped", "reason": "rs_unavailable"}
+    try:
+        completed = subprocess.run([str(rs), "session", "note", "--context", route],
+                                   capture_output=True, text=True, check=False,
+                                   timeout=RS_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "reason": f"rs session note timed out after {RS_TIMEOUT_SECONDS}s"}
+    except OSError as exc:
+        return {"status": "failed", "reason": f"cannot start rs: {exc.strerror}"}
+    if completed.returncode != 0:
+        lines = completed.stderr.strip().splitlines() or [f"rs session note exited {completed.returncode}"]
+        return {"status": "failed", "reason": lines[-1][:200]}
+    try:
+        record = json.loads(completed.stdout)["record"]
+        return {"status": "registered", "address": f"{record['client']}:{record['sessionId']}"}
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return {"status": "failed", "reason": "rs session note did not return a record"}
+
+
 def select(args: argparse.Namespace) -> dict[str, Any]:
     route, resolution = resolve_route(args.route, args.cwd)
     try:
@@ -137,6 +166,7 @@ def select(args: argparse.Namespace) -> dict[str, Any]:
     projection["selected"] = record
     projection["markdown"] = markdown
     projection["temporary_paths"] = temporary_paths(markdown or "")
+    projection["session_registration"] = register_session(projection["route"])
     return projection
 
 

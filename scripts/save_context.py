@@ -22,9 +22,14 @@ from context_ff_merge import (
     render_context,
     split_context,
 )
+from load_context import temporary_paths
 
 CONTEXT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 ROUTE_INDEX_RE = re.compile(r"^# context: .+$")
+CLEANED_TEMP_PATH = re.compile(
+    r"(临时(?:源码|文件|产物|输出|探针))[ \t]*(`/[^\s`]+`)[ \t]*(已(?:清理|删除))"
+    r"(?=[。.!！；;，,]|$)"
+)
 REQUIRED_FRONTMATTER_KEYS = {
     "schema",
     "project",
@@ -75,7 +80,6 @@ def ensure_daily_note(path: Path, now: datetime) -> str:
     if path.exists():
         return path.read_text(encoding="utf-8")
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     return f"# {now.month}月{now.day}日\n\n## {now.year} {chinese_weekday(now)}\n\n### Timeline\n\n"
 
 
@@ -122,6 +126,16 @@ def append_timeline(daily: str, entry: str,
         end -= 1
     lines[end:end] = [line, session_marker(session_id)] if session_id else [line]
     return "\n".join(lines) + "\n", "appended"
+
+
+def daily_note_year_section(daily: str, year: int) -> tuple[int, int]:
+    headings = list(re.finditer(r"^##[ \t]+(\d{4})(?=[ \t\r\n]|$)", daily, re.MULTILINE))
+    matches = [index for index, heading in enumerate(headings) if heading[1] == str(year)]
+    if len(matches) != 1:
+        raise ValueError(f"Daily Note requires exactly one section for {year}; found {len(matches)}")
+    index = matches[0]
+    end = headings[index + 1].start() if index + 1 < len(headings) else len(daily)
+    return headings[index].start(), end
 
 
 def read_context(args: argparse.Namespace) -> str:
@@ -278,6 +292,39 @@ def validate_context_input(parser: argparse.ArgumentParser, context: str,
         "without --allow-empty")
 
 
+def omit_cleaned_temp_paths(text: str, *, mainline: bool = False) -> str:
+    """Drop confirmed-missing paths in cleanup statements of the saved route."""
+    in_route = not mainline
+    in_critical_context = False
+    fence = ""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        heading = re.match(r"^(#{1,6})[ \t]+(.+?)\s*$", line)
+        if heading:
+            level, title = heading.groups()
+            if mainline and len(level) <= 2:
+                in_route = level == "##" and title == "Mainline"
+            in_critical_context = in_route and title == "Critical Context"
+        if in_critical_context:
+            lines[index] = CLEANED_TEMP_PATH.sub(omit_confirmed_missing_path, line)
+    return "".join(lines)
+
+
+def omit_confirmed_missing_path(match: re.Match[str]) -> str:
+    paths = temporary_paths(match[2])
+    if paths and paths[0]["status"] == "missing":
+        return match[1] + match[3]
+    return match[0]
+
+
 def parse_workstream_payload(text: str) -> tuple[dict[str, Any], str]:
     if not text.strip():
         raise ValueError("workstream input is empty")
@@ -372,6 +419,7 @@ def merge_workstream(path: Path, abbr: str, workstream: str, text: str) -> str:
         route_data["source_refs"] = previous["source_refs"]
     workstreams[workstream] = route_data
     data["updated"] = datetime.now().date().isoformat()
+    details = omit_cleaned_temp_paths(details)
     body = merge_workstream_details(body, workstream, details,
                                     set(workstreams))
     return render_context(data, body)
@@ -493,6 +541,7 @@ def main() -> int:
                 parser.error(str(exc))
         else:
             validate_context_input(parser, context, args.allow_empty, args.abbr)
+            context = omit_cleaned_temp_paths(context, mainline=True)
 
     timeline_now: datetime | None = None
     if not args.skip_timeline and args.timeline.strip():
@@ -505,6 +554,13 @@ def main() -> int:
             timeline_now = datetime.now()
     if args.session_id and not CONTEXT_NAME_RE.fullmatch(args.session_id):
         parser.error("--session-id must be letters, digits, '.', '_' or '-'")
+
+    if timeline_now is not None:
+        note_path = daily_note_path(timeline_now)
+        try:
+            daily_note_year_section(ensure_daily_note(note_path, timeline_now), timeline_now.year)
+        except (OSError, ValueError) as exc:
+            parser.error(f"{note_path}: {exc}")
 
     if args.validate_only:
         print("validation succeeded")
@@ -538,15 +594,20 @@ def main() -> int:
         return 0
 
     assert timeline_now is not None
-    now = timeline_now
-    path = daily_note_path(now)
-    daily = ensure_daily_note(path, now)
-    daily, status = append_timeline(daily, args.timeline.strip(), args.session_id)
-    if status != "unchanged":
-        path.write_text(daily, encoding="utf-8")
-        print(f"{status} {path}: - {args.timeline.strip()}")
-    else:
-        print(f"timeline already exists {path}: - {args.timeline.strip()}")
+    try:
+        daily = ensure_daily_note(note_path, timeline_now)
+        start, end = daily_note_year_section(daily, timeline_now.year)
+        section = daily[start:end]
+        updated, status = append_timeline(section, args.timeline.strip(), args.session_id)
+        if status != "unchanged":
+            separator = section[len(section.rstrip("\n")):] or "\n"
+            note_path.parent.mkdir(parents=True, exist_ok=True)
+            note_path.write_text(daily[:start] + updated.rstrip("\n") + separator + daily[end:], encoding="utf-8")
+            print(f"{status} {note_path}: - {args.timeline.strip()}")
+        else:
+            print(f"timeline already exists {note_path}: - {args.timeline.strip()}")
+    except (OSError, ValueError) as exc:
+        parser.error(f"{note_path}: {exc}")
     return 0
 
 

@@ -54,7 +54,7 @@
 | 子模块 | 职责 | 入口 |
 | --- | --- | --- |
 | `lark-ticket-insights` | 示例用户值班周期的工单分析方法与输出契约 | `~/Documents/projects/tandem/knowledge/skills/lark-ticket-insights/SKILL.md` |
-| `vikunja-snippets` | Vikunja snippets 工作区的 agent 发现、读写边界与回读流程 | `~/Documents/projects/tandem/knowledge/skills/vikunja-snippets/SKILL.md` |
+| `vikunja-snippets` | 只读的 Vikunja snippets 工作区：检索、读取、迁出与删除边界 | `~/Documents/projects/tandem/knowledge/skills/vikunja-snippets/SKILL.md` |
 
 ## rollerskate 子模块
 

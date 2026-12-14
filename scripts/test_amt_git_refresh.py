@@ -243,6 +243,31 @@ class AmtGitRefreshTest(unittest.TestCase):
         self.assertEqual(git(self.clean, "rev-parse", "HEAD"), self.before)
         self.assertEqual(report["state"], "healthy")
 
+    def test_shallow_branch_review_uses_history_from_same_remote(self) -> None:
+        branch = "feat-shallow-history"
+        tip = self.create_feature_branch(branch)
+        shallow = self.root / "shallow"
+        git(self.root, "clone", "--depth=1", "--no-single-branch", self.remote.as_uri(), str(shallow))
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+        remote = self.mod.GitLabRemote("gitlab.example.com", "group/demo")
+        with patch.object(self.mod, "gitlab_remote", return_value=remote), patch.object(
+            self.mod, "merge_requests_for_branch", return_value=[]
+        ):
+            without_history = self.mod.cleanup_merged_branches([shallow], [], 30, dry_run=True)
+            with_history = self.mod.cleanup_merged_branches([shallow, self.clean], [], 30, dry_run=True)
+
+        def branch_report(report):
+            repo = next(r for r in report["repositories"] if r["path"] == str(shallow))
+            return next(b for b in repo["branches"] if b["branch"] == branch)
+
+        self.assertEqual(branch_report(without_history)["classification"], "insufficient_evidence")
+        self.assertIn("git merge-base exited", branch_report(without_history)["evidence_error"])
+        row = branch_report(with_history)
+        self.assertEqual(row["classification"], "unique_content")
+        self.assertEqual(row["remote_sha"], tip)
+        self.assertEqual(row["evidence"][0]["history_source"], str(self.clean))
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+
     def test_cleanup_excludes_configured_project_prefix(self) -> None:
         original_gitlab_remote = self.mod.gitlab_remote
         original_cleanup_repository_branches = self.mod.cleanup_repository_branches
