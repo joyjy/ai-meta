@@ -5,62 +5,36 @@ description: Set visual direction for new UI or a redesign, critique an existing
 
 # design-direction
 
-Use before new UI work, major redesign, or when an acceptable UI drifts. Skip tiny fixes in a clear design system. Continue implementation only when the user's request already authorizes it.
+用于新 UI 立项、大幅改版、排查风格跑偏或锁定设计方向；清晰设计体系内的微小修复直接跳过。
 
-## Review an Existing UI
+## 现有界面评审（`dd 找毛病` / `dd review`）
 
-Requests such as `dd 找毛病`, `dd review`, `dd 只评审`, or reports of visual drift take the review path for an existing UI. Use the page, component, or screenshot identified by the request or conversation. Ask for the target only when it cannot be identified.
+直接进入 [rendered-verification.md](references/rendered-verification.md) 的阶段 1–2：基于请求或对话定位页面/组件/截图，结合已有设计契约检查一致性与核心任务，输出问题即止；仅当用户同时要求修复时继续阶段 3–4。
 
-Go directly to stages 1 and 2 of [Rendered Verification](references/rendered-verification.md). Use an accepted design contract or reference when available. Use the current interface to check internal consistency and infer the screen's primary job. Skip the Design Read, direction selection, and specialist routing. Report the findings and stop. Continue to stages 3 and 4 only if the user also asks to fix the findings.
+## 新建与改版流程
 
-## Conditional References
+1. 明确产品、受众、高频任务、信息密度、参考与反例；读取现有 UI、截图、tokens、组件及设计文档（个人项目根的 `DESIGN.md` 为长期意图）。
+2. 判定界面类型（内容阅读 / 操作台 / 数据探索 / 空间关系画布）与必需组件，输出紧凑的 `Design Read`（一句话定位 + 3–5 条可观测不变量 + 如引用专家则注明影响）；仅在关键分歧会显著改变方向时提最多 1 个问题。
+3. 仅定方向在此收口；含实现时严格按 [rendered-verification.md](references/rendered-verification.md) 执行固定闭环：**初版渲染 → Taste Skill 评审 → Impeccable 修复 → 前后对比**。
+4. 用户明确要求锁定/保存方向时，按 `references/design-persistence.md` 落盘。
 
-- Use project evidence to set visual direction. Use an outside visual reference at this stage only when the user requests it or the project already names it. Record the design choice it changed.
-- Complex workflow, dashboard, chart, or graph interaction → `~/Documents/reference/ui-ux-pro-max-skill/.claude/skills/ui-ux-pro-max/SKILL.md` ([upstream](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/main/.claude/skills/ui-ux-pro-max/SKILL.md) if absent); use only the applicable UX or chart guidance.
-- UI worst-case testing, or a concrete concern about long text, missing fields, counts, or collection size → `~/Documents/reference/skill-ref-emil/skills/break-ui/SKILL.md` as the data-robustness expert. Read its field-boundary, fixture, rendered-check, and reporting workflow; load its `CATALOG.md` only to select applicable cases. Apply the diagnostic method within the current audit/implementation authority: derive plausible inputs from actual contracts, inject through the data boundary, and inspect the rendered result. Use project-native fixtures or previews; do not require a permanent toggle or import the expert's separate approval flow. Ordinary visual-direction work does not load this expert.
-- For an interactive information graphic or network map with overview, focus, or zoom decisions, read `patterns/information-graphic-navigation.md` and apply only the conditions that match the surface.
-- Read [Rendered Verification](references/rendered-verification.md) before implementing or auditing the UI. It defines the Taste Skill review and Impeccable fix passes.
-- Read `references/design-persistence.md` only after the user explicitly asks to lock or save the accepted direction.
+## 按需参考
 
-Load only triggered direct references. Local references do not route onward, except Rendered Verification's Taste Skill review and Impeccable fix passes.
+- 复杂工作流、仪表盘、图表交互：`~/Documents/reference/ui-ux-pro-max-skill/.claude/skills/ui-ux-pro-max/SKILL.md`
+- 极端数据、长文本、空值或边界压测：`~/Documents/reference/skill-ref-emil/skills/break-ui/SKILL.md`（仅在当前授权内用原生 fixture 验证）
+- 交互式信息图/关系网络导航：`patterns/information-graphic-navigation.md`
+- 实现或评审前必读：[rendered-verification.md](references/rendered-verification.md)
+- 持久化保存设计方向：`references/design-persistence.md`
 
-## Safety And Ownership
+## 文案与默认审美
 
-- `DESIGN.md` persistence requires explicit lock/save intent and confirmation of the compact proposed contract; a request to save an already displayed and accepted contract supplies that confirmation.
-- Personal `DESIGN.md` belongs only at the personal project root that owns `index.md`; never infer cwd or a team/external source repo as a fallback.
-- Project-native design docs in team/source repos are read-only evidence unless the user separately authorizes editing them.
-- Never replace a design document wholesale. Preserve unrelated content and patch only the confirmed section.
-- Ordinary feedback updates the current working direction; it does not automatically become a durable rule.
+- **界面文案**：省去标题上方的装饰眉标与标题下方的默认解释段落，靠分组、层级与清晰动作标签达意；补充说明用支持键盘/触控的 tooltip/popover，关键错误、无障碍标签与不可逆操作后果保持可见。
+- **操作台/仪表盘**：安静、紧凑、易扫视、克制配色、状态完整。
+- **内容/阅读**：清晰排版层级与克制留白，按内容节奏布局。
+- **游戏/演示**：允许更强主题表现，同时保持清晰控件与响应式框架。
+- **默认避开**：单调紫蓝渐变、米棕套色、玻璃拟态、泛滥的大卡片网格、浏览器默认控件、装饰性色块与通用营销 hero。
 
-## Workflow
+## 持久化边界
 
-1. For new UI or a redesign, identify product, audience, repeated job, density, references, constraints, dislikes, and anti-examples. State conservative inferences for missing evidence.
-2. Read available UI, screenshots, prototypes, tokens, components, and project-native design docs. A personal-root `DESIGN.md` is long-term intent.
-3. Identify the familiar surface type (content and reading, operational workflow, data exploration, or a spatial/relational canvas) and the components it actually needs (navigation, charts/tables/maps, forms/actions, legends, and status feedback). Preserve established component anatomy and interaction semantics where they serve the job; use project evidence for exact appearance. State one Design Read and three to five observable invariants; when an expert informed a choice, name its contribution. Ask at most one question only when the unresolved choice materially changes direction.
-4. Direction-only work ends after the Design Read. For implementation, follow the fixed sequence in Rendered Verification: **render the first pass → review with Taste Skill → fix with Impeccable → compare the renders**. Keep exact values in tokens and behavior in components/tests.
-5. If the user asks to persist the accepted direction, follow `design-persistence.md`.
-
-## Runtime Design Read
-
-Use this compact shape and omit fields with no decision value:
-
-```markdown
-Design Read: <subject, audience, single job, and visual intent in one line>
-Working invariants:
-- <three to five observable constraints>
-Expert input: <source and the decision it changed, only when used>
-```
-
-## Interface Copy
-
-- Apply this to the first pass: omit decorative labels above headings. Leave the space below headings free of explanatory copy by default. Use grouping, hierarchy, and clear action labels to convey purpose. Preserve necessary product copy and business status.
-- For optional supplementary detail, prefer an accessible info control with a tooltip or popover over persistent helper text. Make it available by keyboard and touch; keep essential instructions, errors, and decision-critical information visible rather than hiding them there.
-- Preserve necessary form labels and accessible names for assistive technology. Keep clear consequence information for dangerous or irreversible actions, including deletion, payment, and permanent submissions.
-- When simplifying an existing UI, remove redundant copy first, then improve grouping, hierarchy, spacing, and action labels if clarity drops. Verify that a first-time user can still tell where to act next and what that action will do; retain concise visible guidance where structure and labels are insufficient.
-
-## Conservative Defaults
-
-- Operational tools and dashboards: quiet, dense, scan-friendly, restrained color, predictable navigation, clear controls, and complete states.
-- Content/editorial: readable typography, strong hierarchy, and restrained layout rhythm; do not invent a dashboard.
-- Games, demos, and playful tools: expressive theme with explicit controls, states, and responsive framing.
-- Unless requested, avoid one-note purple/blue gradients, beige/brown palettes, glassmorphism, oversized card grids, browser-default controls, decorative blobs, and generic marketing heroes.
+- `DESIGN.md` 仅在用户明确要求锁定/保存时写入，且只落在拥有 `index.md` 的个人项目根目录，采用局部补丁保留无关内容。
+- 团队/源码仓既有设计文档默认只读，单独获授权才修改。

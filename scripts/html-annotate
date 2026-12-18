@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Inject or remove the self-contained local HTML review annotator widget.
+
+Usage:
+  html-annotate <file.html> [file2.html ...]
+  html-annotate --remove <file.html> [...]
+  html-annotate --check <file.html> [...]
+"""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+BEGIN = "<!-- amt:html-annotator:begin -->"
+END = "<!-- amt:html-annotator:end -->"
+BLOCK_RE = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", re.DOTALL)
+
+
+def load_asset() -> str:
+    asset = Path(__file__).resolve().parent / "html_annotator.js"
+    if not asset.is_file():
+        raise FileNotFoundError(f"annotator asset not found: {asset}")
+    return asset.read_text(encoding="utf-8").strip()
+
+
+def build_block(js: str) -> str:
+    return f"{BEGIN}\n<script data-amt-annotator=\"1\">\n{js}\n</script>\n{END}\n"
+
+
+def process_file(path: Path, mode: str, block: str) -> int:
+    if not path.is_file():
+        print(f"error: file not found: {path}", file=sys.stderr)
+        return 1
+    text = path.read_text(encoding="utf-8")
+    has_block = bool(BLOCK_RE.search(text))
+
+    if mode == "check":
+        status = "present" if has_block else "missing"
+        print(f"{status}: {path}")
+        return 0 if has_block else 2
+
+    if mode == "remove":
+        if not has_block:
+            print(f"unchanged: {path}")
+            return 0
+        updated = BLOCK_RE.sub("", text)
+        path.write_text(updated, encoding="utf-8")
+        print(f"removed: {path}")
+        return 0
+
+    if has_block:
+        updated = BLOCK_RE.sub(lambda _: block, text, count=1)
+        action = "updated"
+    elif re.search(r"</body>", text, flags=re.IGNORECASE):
+        updated = re.sub(r"</body>", lambda m: block + m.group(0), text, count=1, flags=re.IGNORECASE)
+        action = "injected"
+    else:
+        sep = "" if text.endswith("\n") else "\n"
+        updated = text + sep + block
+        action = "appended"
+
+    path.write_text(updated, encoding="utf-8")
+    print(f"{action}: {path}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Inject local HTML review annotator into standalone HTML files.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--remove", action="store_true", help="Remove injected annotator block.")
+    group.add_argument("--check", action="store_true", help="Exit 0 if present, 2 if missing.")
+    parser.add_argument("files", nargs="+", help="Target local HTML files.")
+    args = parser.parse_args()
+
+    mode = "remove" if args.remove else "check" if args.check else "inject"
+    block = build_block(load_asset()) if mode == "inject" else ""
+    rc = 0
+    for f in args.files:
+        r = process_file(Path(f).expanduser(), mode, block)
+        if r != 0:
+            rc = r
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

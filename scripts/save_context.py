@@ -68,7 +68,7 @@ def context_path(spec: str) -> tuple[Path, str]:
 
 def daily_note_path(now: datetime) -> Path:
     return (Path.home() / "Documents" / "me" / "Daily Notes" /
-            f"{now.month:02d}" / f"{now.month:02d}-{now.day:02d}.md")
+            f"{now.year:04d}" / f"{now.year:04d}-{now.month:02d}-{now.day:02d}.md")
 
 
 def chinese_weekday(now: datetime) -> str:
@@ -80,7 +80,7 @@ def ensure_daily_note(path: Path, now: datetime) -> str:
     if path.exists():
         return path.read_text(encoding="utf-8")
 
-    return f"# {now.month}月{now.day}日\n\n## {now.year} {chinese_weekday(now)}\n\n### Timeline\n\n"
+    return f"# {now.year:04d}-{now.month:02d}-{now.day:02d} {chinese_weekday(now)}\n\n### Timeline\n\n"
 
 
 def session_marker(session_id: str) -> str:
@@ -126,16 +126,6 @@ def append_timeline(daily: str, entry: str,
         end -= 1
     lines[end:end] = [line, session_marker(session_id)] if session_id else [line]
     return "\n".join(lines) + "\n", "appended"
-
-
-def daily_note_year_section(daily: str, year: int) -> tuple[int, int]:
-    headings = list(re.finditer(r"^##[ \t]+(\d{4})(?=[ \t\r\n]|$)", daily, re.MULTILINE))
-    matches = [index for index, heading in enumerate(headings) if heading[1] == str(year)]
-    if len(matches) != 1:
-        raise ValueError(f"Daily Note requires exactly one section for {year}; found {len(matches)}")
-    index = matches[0]
-    end = headings[index + 1].start() if index + 1 < len(headings) else len(daily)
-    return headings[index].start(), end
 
 
 def read_context(args: argparse.Namespace) -> str:
@@ -558,8 +548,8 @@ def main() -> int:
     if timeline_now is not None:
         note_path = daily_note_path(timeline_now)
         try:
-            daily_note_year_section(ensure_daily_note(note_path, timeline_now), timeline_now.year)
-        except (OSError, ValueError) as exc:
+            ensure_daily_note(note_path, timeline_now)
+        except OSError as exc:
             parser.error(f"{note_path}: {exc}")
 
     if args.validate_only:
@@ -596,13 +586,10 @@ def main() -> int:
     assert timeline_now is not None
     try:
         daily = ensure_daily_note(note_path, timeline_now)
-        start, end = daily_note_year_section(daily, timeline_now.year)
-        section = daily[start:end]
-        updated, status = append_timeline(section, args.timeline.strip(), args.session_id)
+        updated, status = append_timeline(daily, args.timeline.strip(), args.session_id)
         if status != "unchanged":
-            separator = section[len(section.rstrip("\n")):] or "\n"
             note_path.parent.mkdir(parents=True, exist_ok=True)
-            note_path.write_text(daily[:start] + updated.rstrip("\n") + separator + daily[end:], encoding="utf-8")
+            note_path.write_text(updated, encoding="utf-8")
             print(f"{status} {note_path}: - {args.timeline.strip()}")
         else:
             print(f"timeline already exists {note_path}: - {args.timeline.strip()}")

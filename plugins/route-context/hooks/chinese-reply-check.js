@@ -2,14 +2,15 @@
 'use strict';
 // chinese-reply-check - Claude Code Stop and UserPromptSubmit hook. The rules say replies are in Chinese, yet
 // English harness prompts and tool output pull progress lines into English (85 of 666 turns over three days).
-// Stop: when the turn's final text has an English paragraph, block once and ask for it in Chinese.
+// Stop: when the turn's final text has no Chinese and an English paragraph, block once and ask for it in Chinese.
 // UserPromptSubmit: when the previous turn had English progress lines, remind the agent with examples.
-// Code, commands, paths and links are not prose.
+// Code, commands, paths and links are not prose, nor is the loop-ledger status line a goal reply must repeat verbatim.
 
 const fs = require('node:fs');
 
 const CJK = /[㐀-鿿]/u;
 const MIN_WORDS = 6;
+const LEDGER_STATUS = /^LL: \S+ \| status=\S+ \| hot=\S+$/gm;
 const TAIL_BYTES = 4 * 1024 * 1024;
 
 function readTail(file) {
@@ -41,12 +42,13 @@ function turnText(lines) {
   return current.length ? current : last;
 }
 
+// A text that switched to English has no Chinese at all; one Chinese character anywhere means it did not, so
+// English terms, quoted output or machine lines inside a Chinese reply never count.
 function englishParagraphs(text) {
-  const prose = text.replace(/```[\s\S]*?```/g, '\n\n').replace(/`[^`\n]*`/g, ' ').replace(/https?:\/\/\S+/g, ' ');
-  return prose.split(/\n\s*\n/).map(p => p.trim()).filter(p => {
-    if (!p || CJK.test(p)) return false;
-    return (p.match(/[A-Za-z]{2,}/g) || []).length >= MIN_WORDS;
-  });
+  const prose = text.replace(LEDGER_STATUS, ' ').replace(/```[\s\S]*?```/g, '\n\n').replace(/`[^`\n]*`/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+  if (CJK.test(prose)) return [];
+  return prose.split(/\n\s*\n/).map(p => p.trim())
+    .filter(p => p && (p.match(/[A-Za-z]{2,}/g) || []).length >= MIN_WORDS);
 }
 
 function sample(paragraphs) {

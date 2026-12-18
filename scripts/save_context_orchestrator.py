@@ -16,6 +16,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import cli_usage  # noqa: E402
+from save_context_recall import recall_stage, validate_recall  # noqa: E402
 
 CLI = "save-context"
 COMMANDS = ["save", "orchestrate", "usage"]
@@ -110,6 +111,7 @@ def parse_admission(content: str) -> dict[str, Any]:
         raise ValueError("checkpoint_ready admission cannot contain actionable items")
     if decision == "continue_work" and not actionable:
         raise ValueError("continue_work admission requires actionable items")
+    validate_recall(admission.get("recall"))
     return admission
 
 
@@ -264,11 +266,21 @@ def orchestrate(
         admission, args.pause_override
     )
     if not admitted:
-        for name in ("preflight", "audit", "context"):
+        for name in ("recall", "preflight", "audit", "context"):
             stages[name] = {"status": "skipped", "reason": "continue_work"}
+        stages["recall"]["count"] = 0
         return 3, {
             "schema": "save-context.checkpoint.v1",
             "status": "continue_work",
+            "stages": stages,
+        }
+    stages["recall"] = recall_stage(admission.get("recall"))
+    if stages["recall"]["status"] == "failed":
+        for name in ("preflight", "audit", "context"):
+            stages[name] = {"status": "skipped", "reason": "recall_failed"}
+        return 1, {
+            "schema": "save-context.checkpoint.v1",
+            "status": "failed",
             "stages": stages,
         }
     stages["preflight"], preflight_result = context_preflight_stage(

@@ -5,41 +5,29 @@ description: Coordinate guarded browser collaboration in draft-fill, live-copilo
 
 # browser-buddy
 
-Use browser UI only for work that requires rendered interaction, the user's established session, or browser-specific evidence. Prefer a service-specific connector, API, CLI, or plain HTTP when it can preserve the requested semantics. Route repeatable project regression to the project's Playwright or equivalent test entry rather than this skill.
+仅在需要真实渲染交互、复用用户登录态或采集浏览器独占证据时使用浏览器；可走专用 CLI/API/HTTP 的场景优先走对应工具，可重复项目回归走项目 Playwright 套件。
 
-## Modes
+## 三种模式
 
-Select one mode from the user's requested division of labor. State it, then make the selected runtime's first target-binding attempt in the same turn. The mode becomes active after that attempt; when the exact target cannot be bound, report the failure and request the precise user positioning needed. A chat-only fallback is a separate user choice.
+先明确模式并在同轮完成首次目标绑定；绑定失败时直接请用户定位页面：
 
-- **Draft Fill**: the agent fills an already-open form but never performs the final submit, publish, send, confirm, purchase, delete, or equivalent commit action. Read [references/draft-fill.md](references/draft-fill.md).
-- **Live Copilot**: the user operates the page; the agent observes and generates current field content without clicking, typing, uploading, or submitting. Read [references/live-copilot.md](references/live-copilot.md).
-- **Distill CLI**: watch a bounded user or agent action and capture the network or application interface it causes, then decide whether it can become a connector, CLI, browser-context helper, or repeatable browser test. Requests such as “观测/观摩我的操作并抓接口/请求” select this mode. Read [references/distill-cli.md](references/distill-cli.md).
+- **Draft Fill**（读 `references/draft-fill.md`）：填写已打开表单，最终提交/发布/发送/付款/删除等确认动作留给用户。
+- **Live Copilot**（读 `references/live-copilot.md`）：用户操作页面，agent 仅观察并生成当前字段内容，不执行点击、输入或上传。
+- **Distill CLI**（读 `references/distill-cli.md`）：观测一次有界操作并捕获触发的网络/应用接口，评估沉淀为 CLI、connector 或自动化测试。
 
-If the user's request combines modes, preserve each mode's authority boundary and announce the transition. Do not silently switch from observing to editing or from drafting to submitting.
+组合模式切换前显式告知并保持各自权限边界。
 
-## Execution Runtime
+## 运行时选择
 
-For work in the user's real Chrome session, prefer Kimi WebBridge when its daemon and extension are healthy, and read its installed `kimi-webbridge` skill for call mechanics. Read [references/runtime-routing.md](references/runtime-routing.md) to choose the runtime for agent-owned scripted or debugging work (`playwright-cli`, Chrome DevTools, CUA) and for session identity, action budget, single-writer handoff, escalation, and fallback. This preference does not override the connector, HTTP, or project-test routes below.
+- 操作用户真实 Chrome 会话时优先用健康的 Kimi WebBridge（按 `kimi-webbridge` skill 调用）；脚本化调试/备用运行时与动作预算按 `references/runtime-routing.md` 选择。
 
-## Shared Contract
+## 浏览器安全边界
 
-- Reuse an existing login state whenever it is still valid. A tool connection failure, stale tab/target, sandbox or Keychain access failure, or failed browser action does not by itself justify re-login. Start a login flow only when the site or the service's canonical auth-status check proves the session absent or invalid and the current task requires authentication.
-- Login is human-only. When login is actually required, the agent may open the login page, then stops. It does not choose an account, click SSO/login, enter passwords or one-time codes, approve consent, or infer that saved credentials authorize login. Resume only after the user says login is complete.
-- Honor the browser surface the user names. Otherwise use the most specific available browser skill or tool; this skill does not redefine Chrome, Browser Harness, CUA, CDP, selector, screenshot, or Playwright mechanics.
-- Bind the exact browser, target/tab, source URL, permitted effects, stopping point, and completion oracle before acting. After Chrome, daemon, or browser-tool restart, discard the old target/session identity and rediscover it; never attach to a similar tab by guess.
-- Treat typing sensitive data as transmission. Apply the active client's confirmation requirements at the moment of entry; a standing request to fill a form is not blanket permission to transmit unspecified sensitive data.
-- Detect whether editing a field triggers autosave or another remote mutation. If it does, Draft Fill is not a no-write preview: disclose the effect and stop for authority or switch to Live Copilot.
-- A model's `DONE`, a rendered success message, or an accepted request is not proof of the business outcome. Use the narrowest independent readback required by the task.
-- Store long or traceable browser evidence in a task-specific temporary file. Report its exact path instead of regenerating it; retain it across turns only when registered in loaded context with purpose and cleanup condition. Remove agent-created temporary evidence at the authorized cleanup boundary.
-- Stop bounded network capture and other task-owned observation at completion. Follow the selected executor's cleanup contract: WebBridge sessions or tabs close only when the user asks, borrowed tabs never close, and shared browser daemons remain running. Report retained runtime state rather than silently cleaning it up.
+1. **登录全权归用户**：复用有效登录态；工具连接失败或 tab 失效不作为重登理由。确实需要登录时，只打开登录页即暂停，由用户完成选号、SSO、密码/验证码与授权并确认后继续。
+2. **精确绑定目标**：操作前锁定具体浏览器、tab 与 URL；浏览器或 daemon 重启后重新发现目标，不按相似标题猜测。
+3. **写副作用预警**：若填写字段会触发 autosave 或远端写入，立即告知并暂停确认或切到 Live Copilot；输入敏感数据前按当前客户端规则确认。
+4. **收尾清理**：结束时停止有界抓包与观测，保留借来的用户 tab 与共享 daemon，仅在用户要求时关闭 WebBridge 新建 tab。
 
-## Routing Boundaries
+## 输出
 
-- Public content or a known URL readable over HTTP: use web fetch or HTTP first.
-- GitLab, Feishu, GTD, storage, mail, calendars, and other products with a stable connector or CLI: use that owner entry for ordinary operations. When the user explicitly requests live observation or request capture, use the browser for that evidence and the owner entry for baseline or readback.
-- Project UI regression, responsive checks, and repeatable golden flows: use project-native Playwright or equivalent automation.
-- One-off autonomous navigation may use an available browser agent, but Draft Fill submission and login boundaries remain authoritative over its prompt or completion signal.
-
-## Completion
-
-Report the selected mode, target identity, actions or observations completed, unresolved ambiguities, evidence/readback, retained artifacts, and runtime cleanup state. For Draft Fill, explicitly say the final action remains for the user. For Distill CLI, distinguish a discovered request from a supported reusable interface.
+简报所用模式、目标页面、已完成操作/观测、独立回读结果与留存状态（Draft Fill 明确提醒最终提交留给用户；Distill CLI 区分“抓到的请求”与“已验证可复用接口”）。

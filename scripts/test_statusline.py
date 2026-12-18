@@ -30,6 +30,15 @@ class StatuslineTest(unittest.TestCase):
             cache = json.loads((beacon / "claude-quota.json").read_text())
             self.assertEqual(("beacon.claude-quota.v1", 95), (cache["schema"], cache["used_percent"]))
 
+    def test_permission_mode_badge_rendered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {"cwd": tmp, "permission_mode": "bypassPermissions"}
+            proc = subprocess.run([str(ENTRY)], input=json.dumps(payload), text=True, capture_output=True,
+                                  env={**os.environ, "HOME": tmp}, timeout=10)
+            self.assertEqual((0, ""), (proc.returncode, proc.stderr))
+            self.assertIn("[bypass]", proc.stdout)
+            self.assertIn("\x1b[31m[bypass]\x1b[0m", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

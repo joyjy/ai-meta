@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Entrypoint for agent-state; forwards hot paths (hook, snapshot, daemon) to the compiled Go binary."""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.realpath(__file__))
+BINARY = os.path.join(ROOT, 'bin', 'agent-state')
+if sys.argv[1:2] in (['hook'], ['snapshot'], ['daemon'], ['budget']):
+    if not os.access(BINARY, os.X_OK):
+        sys.exit(f'agent-state: {BINARY} 不存在；先运行 {os.path.join(ROOT, "build")}')
+    os.execv(BINARY, [BINARY, *sys.argv[1:]])
+
+sys.path.insert(0, ROOT)
+import agent_state  # noqa: E402
+
+raise SystemExit(agent_state.main())

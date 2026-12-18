@@ -161,29 +161,28 @@ mainline:
                       "  <!-- session:s-2 -->\n\n### 主要工作", third)
         self.assertNotIn("[11:00-11:30]", third)
 
-    def test_timeline_selects_the_requested_year_and_rejects_a_missing_year(self) -> None:
+    def test_timeline_writes_per_year_daily_note_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            note = home / "Documents" / "me" / "Daily Notes" / "11" / "11-25.md"
-            note.parent.mkdir(parents=True)
-            first = "# 11月25日\n\n## 2024 周一\n\n### Timeline\n- 旧年份\n\n"
-            current = "## 2026 周三\n\n### Timeline\n- 当前年份\n"
-            note.write_text(first + current, encoding="utf-8")
+            note_2026 = home / "Documents" / "me" / "Daily Notes" / "2026" / "2026-11-25.md"
+            note_2026.parent.mkdir(parents=True)
+            existing = "# 2026-11-25 周三\n\n### Timeline\n- 当前年份\n"
+            note_2026.write_text(existing, encoding="utf-8")
             result = self.run_script(
                 home, "amt", "--timeline-only", "--date", "2026-11-25",
                 "--timeline", "[09:00-09:10] 新记录",
             )
             self.assertEqual(0, result.returncode, result.stderr)
-            updated = note.read_text(encoding="utf-8")
-            self.assertEqual(first + current + "- [09:00-09:10] 新记录\n", updated)
-            for validation in ([], ["--validate-only"]):
-                failed = self.run_script(
-                    home, "amt", "--timeline-only", "--date", "2027-11-25",
-                    "--timeline", "[09:00-09:10] 无对应年份", *validation,
-                )
-                self.assertEqual(2, failed.returncode, failed.stderr)
-                self.assertIn("requires exactly one section for 2027", failed.stderr)
-                self.assertEqual(updated, note.read_text(encoding="utf-8"))
+            self.assertEqual(existing + "- [09:00-09:10] 新记录\n", note_2026.read_text(encoding="utf-8"))
+            next_year = self.run_script(
+                home, "amt", "--timeline-only", "--date", "2027-11-25",
+                "--timeline", "[09:00-09:10] 跨年新文件",
+            )
+            self.assertEqual(0, next_year.returncode, next_year.stderr)
+            note_2027 = home / "Documents" / "me" / "Daily Notes" / "2027" / "2027-11-25.md"
+            self.assertTrue(note_2027.exists())
+            self.assertIn("# 2027-11-25 周四", note_2027.read_text(encoding="utf-8"))
+            self.assertIn("- [09:00-09:10] 跨年新文件", note_2027.read_text(encoding="utf-8"))
 
     def test_validate_only_checks_context_and_timeline_without_writing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

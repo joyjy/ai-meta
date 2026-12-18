@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Deterministic docs hygiene & OKF checker for engineering-exit and doc-arch-review.
+
+Checks a project/repo root for:
+  1. Pending files under docs/plan/ (with age in days) so implemented plans get promoted/closed.
+  2. OKF v0.1 baseline under docs/architecture/:
+     - index.md navigation presence
+     - parseable YAML frontmatter with non-empty `type:` on non-reserved .md files
+     - broken relative Markdown links
+  3. Git diff triggers for agent-doc-hygiene (AGENTS.md/CLAUDE.md/skills/instructions)
+     and doc-arch-review (docs/architecture/ or docs/plan/).
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+RESERVED_OKF = {"index.md", "log.md"}
+LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)\)")
+AGENT_DOC_RE = re.compile(r"(^|/)(AGENTS|CLAUDE)\.md$|^instructions(\.[a-z]+)?\.md$|^rules/|^skills/|^commands/")
+
+
+def check_frontmatter_type(path: Path) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        return f"unreadable: {exc}"
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
+        return "missing YAML frontmatter (OKF requires non-empty `type`)"
+    lines = text.splitlines()
+    end_idx = None
+    for i in range(1, min(len(lines), 80)):
+        if lines[i].strip() == "---":
+            end_idx = i
+            break
+    if end_idx is None:
+        return "unclosed YAML frontmatter"
+    fm = "\n".join(lines[1:end_idx])
+    m = re.search(r"^\s*type\s*:\s*(.+?)\s*$", fm, re.MULTILINE)
+    if not m or m.group(1).strip().strip("\"'") == "":
+        return "missing or empty frontmatter `type` field (OKF baseline)"
+    return None
+
+
+def check_relative_links(path: Path, bundle_root: Path) -> list[str]:
+    broken: list[str] = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return broken
+    in_fence = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for match in LINK_RE.finditer(line):
+            raw = match.group(1).strip().strip("<>")
+            if not raw or raw.startswith(("#", "http://", "https://", "mailto:", "file://", "conversation://")):
+                continue
+            target_part = raw.split("#", 1)[0].split("?", 1)[0]
+            if not target_part:
+                continue
+            if target_part.startswith("/"):
+                resolved = (bundle_root / target_part.lstrip("/")).resolve()
+            else:
+                resolved = (path.parent / target_part).resolve()
+            if not resolved.exists():
+                broken.append(f"{path}:{lineno} -> {raw}")
+    return broken
+
+
+def git_changed_files(root: Path) -> list[str]:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(root), "status", "--porcelain"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    files: list[str] = []
+    for line in out.splitlines():
+        if len(line) >= 4:
+            path_part = line[3:].strip()
+            if " -> " in path_part:
+                path_part = path_part.split(" -> ", 1)[1]
+            files.append(path_part)
+    return files
+
+
+def inspect(root: Path) -> dict:
+    now = datetime.now(timezone.utc).timestamp()
+    plans: list[dict] = []
+    plan_dir = root / "docs" / "plan"
+    if plan_dir.is_dir():
+        for p in sorted(plan_dir.iterdir()):
+            if p.name.startswith(".") or p.name.lower() == "readme.md":
+                continue
+            if p.is_file() and p.suffix == ".md":
+                age_days = round(max(0.0, (now - p.stat().st_mtime) / 86400.0), 1)
+                plans.append({"path": str(p.relative_to(root)), "age_days": age_days})
+            elif p.is_dir():
+                age_days = round(max(0.0, (now - p.stat().st_mtime) / 86400.0), 1)
+                plans.append({"path": str(p.relative_to(root)) + "/", "age_days": age_days})
+    plans.sort(key=lambda item: item["age_days"])
+    pending_plans_total = len(plans)
+    plans = plans[:20]
+
+    okf_issues: list[dict] = []
+    broken_links: list[str] = []
+    arch_dir = root / "docs" / "architecture"
+    if arch_dir.is_dir():
+        if not (arch_dir / "index.md").is_file():
+            okf_issues.append({"path": "docs/architecture/index.md", "issue": "missing index.md navigation entry"})
+        for p in sorted(arch_dir.rglob("*.md")):
+            rel = str(p.relative_to(root))
+            if p.name not in RESERVED_OKF:
+                err = check_frontmatter_type(p)
+                if err:
+                    okf_issues.append({"path": rel, "issue": err})
+            broken_links.extend(check_relative_links(p, arch_dir))
+
+    changed = git_changed_files(root)
+    triggers: list[str] = []
+    if any(AGENT_DOC_RE.search(f) for f in changed):
+        triggers.append("agent-doc-hygiene")
+    if plans or any(f.startswith("docs/architecture/") or f.startswith("docs/plan/") for f in changed):
+        triggers.append("doc-arch-review")
+
+    return {
+        "schema": "ai-meta.docs-hygiene.v1",
+        "root": str(root),
+        "pending_plans_total": pending_plans_total,
+        "pending_plans": plans,
+        "okf_issues": okf_issues,
+        "broken_links": broken_links,
+        "triggers": triggers,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check docs/plan backlog, OKF frontmatter/links, and doc-gate triggers.")
+    parser.add_argument("root", nargs="?", default=".", help="Project or repository root (default: cwd)")
+    args = parser.parse_args(argv)
+    root = Path(args.root).expanduser().resolve()
+    result = inspect(root)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

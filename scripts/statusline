@@ -20,17 +20,35 @@ client=${1:-claude}
   def pct: round as $p | paint(if $p > 80 then 31 elif $p >= 50 then 33 else 32 end; "\($p)%");
   def d1: (. * 10 | round) as $c | "\($c / 10 | floor).\($c % 10)";
   def d2: (. * 100 | round) as $c | "\($c / 100 | floor).\($c % 100 | tostring | if length < 2 then "0" + . else . end)";
-  # Days until reset and the share of the week still usable per day: green at or above an even pace (100/7),
-  # yellow above half pace, red below. Under one day left: hours left and everything still usable.
+  # Workdays (Mon-Fri) remaining until reset in local time, and the usable 7d share per workday:
+  # green >= 15%, yellow 10-15%, red < 10%. Under one day left: hours left and everything still usable.
+  def workdays($start; $end):
+    if $end <= $start then 0
+    else
+      {cur: ($start | floor), acc: 0} |
+      until(.cur >= $end;
+        (.cur | localtime) as $lt |
+        (.cur - ($lt[3] * 3600 + $lt[4] * 60 + $lt[5]) + 86400) as $next |
+        ([$next, $end] | min) as $seg |
+        .acc += (if ($lt[6] >= 1 and $lt[6] <= 5) then (($seg - .cur) / 86400) else 0 end) |
+        .cur = $seg
+      ) | .acc
+    end;
   def budget($used; $reset):
     if $reset == null then "" else ($reset - now) as $left |
       ([100 - $used, 0] | max) as $r |
       if $left <= 0 then ""
-      elif $left >= 86400 then ($left / 86400) as $d | ($r / $d) as $p |
-        " " + dim("(剩\($d | d1)天 · 每天") + paint(if $p >= 100 / 7 then 32 elif $p >= 50 / 7 then 33 else 31 end;
-          "\($p + 0.5 | floor)%") + dim(")")
+      elif $left >= 86400 then
+        workdays(now; $reset) as $wd |
+        if $wd >= 0.05 then
+          ([$wd, 1] | max) as $eff | ($r / $eff) as $p |
+          " " + dim("(剩\($wd | d1)工作日 · 日均") + paint(if $p >= 15 then 32 elif $p >= 10 then 33 else 31 end;
+            "\($p + 0.5 | floor)%") + dim(")")
+        else
+          " " + dim("(仅剩周末 · 可用") + paint(if $r >= 15 then 32 else 31 end; "\($r + 0.5 | floor)%") + dim(")")
+        end
       else ([($left / 3600 + 0.5 | floor), 1] | max) as $h |
-        " " + dim("(剩\($h)小时 · 可用") + paint(32; "\($r + 0.5 | floor)%") + dim(")")
+        " " + dim("(剩\($h)小时 · 可用") + paint(if $r >= 15 then 32 else 31 end; "\($r + 0.5 | floor)%") + dim(")")
       end
     end;
   def limit($label; $used; $reset; $mode):
@@ -39,6 +57,20 @@ client=${1:-claude}
       (if $mode == "budget" then budget($used; $reset)
        elif $reset != null then " " + dim("(resets \($reset | floor | strflocaltime("%H:%M")))")
        else "" end)
+    end;
+
+  # Permission / approval mode badge: red for bypass/danger/full-auto, yellow for auto-edit, cyan for plan/read-only, dim for ask/default.
+  def perm_badge($p):
+    ($p | ascii_downcase) as $k |
+    if $k == "" then ""
+    elif ($k | test("bypass|yolo|danger|never|always-proceed|full-auto|auto-all")) then
+      " " + paint(31; "[\(if $k == "bypasspermissions" then "bypass" elif $k == "danger-full-access" then "danger" elif $k == "always-proceed" then "auto-all" else $k end)]")
+    elif ($k | test("accept|auto|workspace-write|on-failure")) then
+      " " + paint(33; "[\(if $k == "acceptedits" then "auto-edit" else $k end)]")
+    elif ($k | test("plan|read-only|readonly|strict")) then
+      " " + paint(36; "[\($k)]")
+    else
+      " " + dim("[\(if $k == "on-request" or $k == "request-review" or $k == "default" then "ask" else $k end)]")
     end;
 
   # Antigravity quota buckets: third-party models use 3p-*, Gemini models gemini-*.
@@ -61,10 +93,12 @@ client=${1:-claude}
     {dir: (.workspace.current_dir // .cwd // ""),
      model: (.model.display_name // "" | clean | if $eff != "" then sub(" \\(" + $eff + "\\)$"; ""; "i") else . end),
      effort: $eff, cost: (.cost.total_usd | num),
+     perm: ((.permission_mode // .permissionMode // .approval_mode // .approvalMode // .permissions.mode // .mode // "") | clean),
      q5: agy_used($b5), r5: agy_reset($b5), q7: agy_used($b7), r7: agy_reset($b7)}
   else
     {dir: (.workspace.current_dir // .cwd // ""), model: (.model.display_name // "" | clean),
      effort: (.effort.level // "" | clean), cost: (.cost.total_cost_usd | num),
+     perm: ((.permission_mode // .permissionMode // .approval_mode // .approvalMode // .permissions.mode // .mode // "") | clean),
      q5: (.rate_limits.five_hour.used_percentage | num), r5: (.rate_limits.five_hour.resets_at | num),
      q7: (.rate_limits.seven_day.used_percentage | num), r7: (.rate_limits.seven_day.resets_at | num)}
   end) as $f |
@@ -78,13 +112,14 @@ client=${1:-claude}
   ($f.dir | clean),
   ((if $f.model != "" then " " + dim($f.model) else "" end) +
    (if $f.effort != "" then " " + paint(35; $f.effort) else "" end) +
+   perm_badge($f.perm) +
    (if $ctx == null then "" else " ctx:" + ($ctx | pct) +
      (if $tok != null and $size != null and $size > 0
       then " " + dim("(\($tok / 1000 | floor)k/\($size / 1000 | floor)k)") else "" end) end) +
    limit("5h"; $f.q5; $f.r5; "time") + limit("7d"; $f.q7; $f.r7; "budget") +
    (if $f.cost == null then "" else " " + dim("$" + ($f.cost | d2)) end)),
   (if $f.q7 == null then ""
-   else "\([[$f.q7 | round, 0] | max, 100] | min) \($f.r7 | if . == null then "null" else floor end) \(now | floor)" end)
+   else "\([[$f.q7 | round, 0] | max, 100] | min) \($f.r7 | if . == null then "null" else floor end) \(now | floor) \($f.q5 | if . == null then "null" else [[round, 0] | max, 100] | min end) \($f.r5 | if . == null then "null" else floor end)" end)
 ' 2>/dev/null)
 
 if [ -n "$dir" ]; then
@@ -111,15 +146,17 @@ printf '%s' "$rest"
 # is rewritten at most once a minute.
 beacon="$HOME/Library/Application Support/agent-pulse/beacon"
 if [ "$client" != codex ] && [ -n "$cache" ] && [ -d "$beacon" ]; then
-  read -r used reset now <<<"$cache"
+  read -r used reset now used5 reset5 <<<"$cache"
   dst="$beacon/$client-quota.json"
   prev=
   [ -f "$dst" ] && IFS= read -r prev < "$dst"
   pattern='"used_percent":([0-9]+).*"updated_at":([0-9]+)'
   if ! { [[ $prev =~ $pattern ]] && [ "${BASH_REMATCH[1]}" = "$used" ] && [ $((now - BASH_REMATCH[2])) -lt 60 ]; }; then
     tmp="$dst.new.$$"
-    if printf '{"schema":"beacon.%s-quota.v1","used_percent":%s,"reset_epoch":%s,"updated_at":%s}\n' \
-        "$client" "$used" "$reset" "$now" > "$tmp" 2>/dev/null; then
+    extra=""
+    [ "${used5:-null}" != "null" ] && extra=",\"used_5h_percent\":$used5,\"reset_5h_epoch\":${reset5:-null}"
+    if printf '{"schema":"beacon.%s-quota.v1","used_percent":%s,"reset_epoch":%s%s,"updated_at":%s}\n' \
+        "$client" "$used" "$reset" "$extra" "$now" > "$tmp" 2>/dev/null; then
       mv -f "$tmp" "$dst" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     else
       rm -f "$tmp" 2>/dev/null

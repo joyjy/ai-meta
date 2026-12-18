@@ -1,0 +1,9 @@
+#!/bin/sh
+# Build the hook/snapshot binary used by client hooks and the agent-state entry file.
+# Hooks fire on every tool call, so the new binary is renamed into place, never written over the live one.
+set -eu
+cd "$(dirname "$0")"
+mkdir -p bin
+go build -trimpath -o bin/agent-state.new .
+mv -f bin/agent-state.new bin/agent-state
+echo "$(pwd)/bin/agent-state"

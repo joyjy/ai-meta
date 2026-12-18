@@ -10,7 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -21,7 +24,8 @@ import cli_usage  # noqa: E402
 
 CLI = "gitlab-mr"
 COMMANDS = [
-    "create", "update", "reviewers add", "comments list", "comments add", "comments reply", "usage",
+    "create", "update", "reviewers add", "reviewers suggest", "assignees add",
+    "comments list", "comments add", "comments reply", "usage",
 ]
 MR_URL_RE = re.compile(r"^/(?P<repo>.+?)/-/merge_requests/(?P<iid>\d+)(?:/.*)?$")
 DRAFT_TITLE_RE = re.compile(r"^\s*(?:draft:|\[draft\]|\(draft\))", re.IGNORECASE)
@@ -366,6 +370,15 @@ def unique_usernames(values: list[str]) -> list[str]:
     return usernames
 
 
+def active_users(username: str, hostname: str) -> list[dict[str, Any]]:
+    candidates = glab_api(f"users?username={quote(username, safe='')}", hostname=hostname)
+    return [
+        item for item in candidates
+        if isinstance(item, dict) and item.get("username") == username and
+        item.get("state") == "active" and isinstance(item.get("id"), int)
+    ] if isinstance(candidates, list) else []
+
+
 def resolve_reviewer_ids(
         usernames: list[str], existing: list[dict[str, Any]], hostname: str
 ) -> dict[str, int]:
@@ -375,13 +388,7 @@ def resolve_reviewer_ids(
         if username in by_username:
             resolved[username] = by_username[username]
             continue
-        candidates = glab_api(
-            f"users?username={quote(username, safe='')}", hostname=hostname)
-        matches = [
-            item for item in candidates
-            if isinstance(item, dict) and item.get("username") == username and
-            item.get("state") == "active" and isinstance(item.get("id"), int)
-        ] if isinstance(candidates, list) else []
+        matches = active_users(username, hostname)
         if len(matches) != 1:
             raise ReviewerOperationError(
                 f"reviewer username did not resolve to one active GitLab user: {username}",
@@ -756,6 +763,140 @@ def cmd_reviewers_add(args: argparse.Namespace) -> int:
         "updated", mr, readback_head, usernames, latest_names, after_names, True)
 
 
+def history_candidates(mr: MrRef, days: int):
+    project = project_endpoint(mr.repo)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+    history = glab_api(
+        f"{project}/merge_requests?state=merged&updated_after={since}&order_by=updated_at&sort=desc&per_page=30",
+        hostname=mr.hostname)
+
+    def paths(iid: str) -> set[str]:
+        return {diff[key] for diff in diff_paths(project, iid, mr.hostname)
+                for key in ("old_path", "new_path") if diff.get(key)}
+
+    current = paths(mr.iid) if history else set()
+    by_path = Counter()
+    by_repo = Counter()
+    for item in history[:30]:
+        # A later comment may update an MR merged before the time window.
+        if datetime.fromisoformat(item["merged_at"].replace("Z", "+00:00")) < cutoff:
+            continue
+        iid = str(item["iid"])
+        overlap = current.intersection(paths(iid))
+        approvals = glab_api(f"{project}/merge_requests/{iid}/approvals", hostname=mr.hostname)
+        names = [entry["user"]["username"] for entry in approvals["approved_by"]]
+        if item.get("merged_by"):
+            names.append(item["merged_by"]["username"])
+        by_repo.update(names)
+        if overlap:
+            by_path.update(names)
+
+    for level, scope, counts in (("path_history", "改过相同路径的", by_path),
+                                 ("repo_history", "本仓库的", by_repo)):
+        for name, count in counts.most_common():
+            if count >= 2:
+                yield name, level, f"最近 {days} 天在{scope}已合并 MR 中批准或合并共 {count} 次"
+
+
+def reviewer_sources(mr: MrRef, rules: list[dict[str, Any]], args: argparse.Namespace):
+    for name in args.prefer:
+        yield name, "context", "本次指定的优先评审人"
+    for rule in rules:
+        # eligible_approvers expands groups, which would reach cross-group owners.
+        for user in rule.get("users") or []:
+            yield user["username"], "approval_rule", "当前 MR 的审批规则列出了该用户"
+    yield from history_candidates(mr, args.days)
+
+
+def cmd_reviewers_suggest(args: argparse.Namespace) -> int:
+    mr = resolve_mr(args.target or "", args.repo or "", args.hostname or "")
+    endpoint = f"{project_endpoint(mr.repo)}/merge_requests/{mr.iid}"
+    data = glab_api(endpoint, hostname=mr.hostname)
+    draft = mr_is_draft(data)
+    pipeline = data.get("head_pipeline")
+    status = (pipeline or {}).get("status")
+    if draft:
+        reason = "draft"
+    elif pipeline is None:
+        # A project that has never run a pipeline has no CI; one that has is still materializing this head.
+        has_ci = glab_api(f"{project_endpoint(mr.repo)}/pipelines?per_page=1", hostname=mr.hostname)
+        status = None if has_ci else "not_applicable"
+        reason = "pipeline_pending" if has_ci else None
+    else:
+        reason = "pipeline_not_success" if status != "success" else None
+    rules = glab_api_paginated(f"{endpoint}/approval_rules", hostname=mr.hostname)
+    required = max([1] + [rule["approvals_required"] for rule in rules])
+    author = data["author"]["username"]
+    me = glab_api("user", hostname=mr.hostname)["username"]
+
+    @cache
+    def eligible(name: str) -> bool:
+        if name in (me, author) or re.match(r"^(group|project)_\d+_bot", name):
+            return False
+        users = active_users(name, mr.hostname)
+        return len(users) == 1 and not users[0].get("bot")
+
+    reviewers = [user["username"] for user in data.get("reviewers") or []]
+    existing = [name for name in reviewers if eligible(name)]
+    needed = min(args.max, max(required - len(existing), 0))
+    candidates = []
+    stop = None
+    if needed == 0:
+        stop = "enough_reviewers"
+    elif reason is None:
+        seen = set(reviewers)
+        for name, level, evidence in reviewer_sources(mr, rules, args):
+            if name in seen or not eligible(name):
+                continue
+            candidates.append({"username": name, "level": level, "evidence": evidence})
+            seen.add(name)
+            if len(candidates) == needed:
+                break
+        if not candidates:
+            stop = "no_evidence"
+
+    url = data.get("web_url", "")
+    print(json.dumps({
+        "schema": "gitlab-mr.reviewers-suggest.v1",
+        "mr": {"project": mr.repo or (parse_mr_url(url) or mr).repo, "iid": mr.iid,
+               "web_url": url, "head_sha": mr_head_sha(data), "author": author,
+               "draft": draft, "pipeline_status": status},
+        "ready": reason is None, "not_ready_reason": reason, "required": required,
+        "existing_reviewers": existing, "needed": needed, "candidates": candidates,
+        "stop_reason": stop,
+    }, ensure_ascii=False))
+    return 0
+
+
+def cmd_assignees_add(args: argparse.Namespace) -> int:
+    mr = resolve_mr(args.target or "", args.repo or "", args.hostname or "")
+    project = project_endpoint(mr.repo)
+    endpoint = f"{project}/merge_requests/{mr.iid}"
+    requested = args.user or [glab_api("user", hostname=mr.hostname)["username"]]
+    targets = {}
+    for name in dict.fromkeys(requested):
+        matches = active_users(name, mr.hostname)
+        if len(matches) != 1:
+            raise RuntimeError(f"assignee did not resolve to one active GitLab user: {name}")
+        targets[name] = matches[0]["id"]
+
+    before = glab_api(endpoint, hostname=mr.hostname)["assignees"]
+    ids = {user["username"]: user["id"] for user in before}
+    added = [name for name in targets if name not in ids]
+    after = list(ids)
+    if added:
+        ids.update(targets)
+        put_mr_json(project, mr.iid, {"assignee_ids": list(ids.values())}, mr.hostname)
+        after = [user["username"] for user in glab_api(endpoint, hostname=mr.hostname)["assignees"]]
+        missing = ids.keys() - set(after)
+        if missing:
+            raise RuntimeError(f"assignee readback {after} missing {sorted(missing)}")
+    print(json.dumps({"mr": mr.__dict__, "added": added, "assignees": after,
+                      "changed": bool(added)}, ensure_ascii=False))
+    return 0
+
+
 def compact_notes(discussions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     compact: list[dict[str, Any]] = []
     for discussion in discussions:
@@ -933,6 +1074,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Resolve users and print the proposed reviewer set without writing.")
     add_reviewers.set_defaults(func=cmd_reviewers_add)
 
+    suggest = reviewer_subparsers.add_parser("suggest", help="Suggest reviewers without writing.")
+    assignees = subparsers.add_parser("assignees", help="Manage MR assignees.")
+    add_assignees = assignees.add_subparsers(dest="assignees_command", required=True).add_parser(
+        "add", help="Append assignees and verify the result.")
+    for command in (suggest, add_assignees):
+        command.add_argument("target", nargs="?", help="MR IID, branch, or MR URL.")
+        command.add_argument("-R", "--repo", help="GitLab repository path, e.g. group/project.")
+        command.add_argument("--hostname", help="GitLab hostname for glab api.")
+    suggest.add_argument("--prefer", action="append", default=[], metavar="USERNAME")
+    suggest.add_argument("--max", type=int, default=2, metavar="N")
+    suggest.add_argument("--days", type=int, default=90, metavar="D")
+    suggest.set_defaults(func=cmd_reviewers_suggest)
+    add_assignees.add_argument("--user", action="append", metavar="USERNAME",
+                               help="Defaults to the current GitLab user. May be repeated.")
+    add_assignees.set_defaults(func=cmd_assignees_add)
+
     comments = subparsers.add_parser("comments", help="List, add, or reply to MR comments.")
     comment_subparsers = comments.add_subparsers(dest="comments_command", required=True)
 
@@ -993,7 +1150,7 @@ def cmd_usage(args: argparse.Namespace) -> int:
 
 
 def command_name(args: argparse.Namespace) -> str:
-    sub = getattr(args, "reviewers_command", None) or getattr(args, "comments_command", None)
+    sub = getattr(args, f"{args.command}_command", None)
     return f"{args.command} {sub}" if sub else args.command
 
 

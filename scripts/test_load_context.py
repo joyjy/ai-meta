@@ -129,6 +129,12 @@ class LoadContextTest(unittest.TestCase):
 
         registered = self.run_cli("select", "demo:side", session="s-1")
         no_session = self.run_cli("select", "demo", session=None)
+        conflict = {"message": "同路由已有活跃会话", "addresses": ["claude:s-2"]}
+        receipt = {"record": {"client": "claude", "sessionId": "s-1"}, "contextConflict": conflict}
+        rs.write_text(f"#!/bin/sh\necho '{json.dumps(receipt, ensure_ascii=False)}'\n", encoding="utf-8")
+        duplicate = self.run_cli("select", "demo:side", session="s-1")
+        self.assertEqual({"status": "registered", "address": "claude:s-1", "context_conflict": conflict},
+                         json.loads(duplicate.stdout)["session_registration"])
         rs.write_text("#!/bin/sh\necho 'Multiple client session env vars detected' >&2\nexit 1\n",
                       encoding="utf-8")
         failed = self.run_cli("select", "demo", session="s-1")
@@ -141,6 +147,40 @@ class LoadContextTest(unittest.TestCase):
         self.assertEqual(0, failed.returncode, failed.stderr)
         self.assertEqual({"status": "failed", "reason": "Multiple client session env vars detected"},
                          json.loads(failed.stdout)["session_registration"])
+
+    def test_wrapper_falls_back_when_path_python3_lacks_yaml(self) -> None:
+        wrapper = Path(__file__).with_name("load-context")
+        fake_bin = self.home / "fake-bin"
+        fake_bin.mkdir()
+        fake_py = fake_bin / "python3"
+        fake_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        fake_py.chmod(0o755)
+        env = {k: v for k, v in os.environ.items()
+               if k not in {"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"}}
+        env["HOME"] = str(self.home)
+        env["TMPDIR"] = str(self.home)
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        result = subprocess.run([str(wrapper), "select", "demo"],
+                                capture_output=True, text=True, check=False, env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("demo", json.loads(result.stdout)["route"])
+
+    def test_missing_yaml_reports_clean_load_error(self) -> None:
+        env = {k: v for k, v in os.environ.items()
+               if k not in {"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"}}
+        env["HOME"] = str(self.home)
+        env["TMPDIR"] = str(self.home)
+        code = (
+            "import sys; sys.modules['yaml'] = None; "
+            f"sys.path.insert(0, {str(SCRIPT.parent)!r}); "
+            "import load_context; raise SystemExit(load_context.main(['select', 'demo']))"
+        )
+        result = subprocess.run([sys.executable, "-c", code],
+                                capture_output=True, text=True, check=False, env=env)
+        self.assertEqual(2, result.returncode, result.stderr)
+        payload = json.loads(result.stderr)
+        self.assertEqual("context_invalid", payload["error"])
+        self.assertIn("YAML support is required", payload["message"])
 
 
 if __name__ == "__main__":

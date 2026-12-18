@@ -1,15 +1,18 @@
 """CLI-level safety regressions using a scripted GitLab transport, never a real write."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from gitlab_pipeline import PipelineReader
-
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+from gitlab_pipeline import PipelineReader  # noqa: E402
+
 FAKE_GLAB = '''#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
@@ -34,19 +37,89 @@ MR = {'sha': SHA, 'head_pipeline': PIPELINE}
 
 
 class GitlabWorkflowTest(unittest.TestCase):
-    def call(self, cli, args, steps):
+    def call(self, cli, args, steps, *, timeout=5):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             glab = root / 'glab'; glab.write_text(FAKE_GLAB); glab.chmod(0o755)
             fixture = root / 'state.json'; fixture.write_text(json.dumps({'steps': steps, 'calls': []}))
             env = {**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
                    'GITLAB_FIXTURE': str(fixture), 'AI_META_USAGE_DIR': str(root / 'usage')}
-            proc = subprocess.run([str(SCRIPTS / cli), *args], env=env, text=True, capture_output=True, timeout=5)
+            proc = subprocess.run([str(SCRIPTS / cli), *args], env=env, text=True, capture_output=True, timeout=timeout)
             state = json.loads(fixture.read_text())
             usage = subprocess.run([str(SCRIPTS / cli), 'usage'], env=env, text=True, capture_output=True, timeout=5)
             self.assertEqual(0, usage.returncode, usage.stderr)
             self.assertEqual(1, json.loads(usage.stdout)['total_calls'])
             return proc, state
+
+    def test_suggest_filters_preferred_users_and_counts_path_history(self):
+        endpoint = 'projects/g%2Fp/merge_requests'
+        paths = [{'new_path': 'src/main.py'}]
+        proc, state = self.call('gitlab-mr', [
+            'reviewers', 'suggest', '12', '-R', 'g/p', '--prefer', 'author', '--prefer', 'robot',
+        ], [
+            {'expect': [endpoint + '/12'], 'response': {**MR, 'author': {'username': 'author'}}},
+            {'expect': [endpoint + '/12/approval_rules'], 'response': [{'approvals_required': 2}]},
+            {'expect': ['user'], 'response': {'username': 'me'}},
+            {'expect': ['users?username=robot'],
+             'response': [{'id': 1, 'username': 'robot', 'state': 'active', 'bot': True}]},
+            {'response': [{'iid': 11, 'merged_at': datetime.now(timezone.utc).isoformat(),
+                           'merged_by': {'username': 'twice'}}]},
+            {'expect': [endpoint + '/12/diffs?per_page=100'], 'response': paths},
+            {'expect': [endpoint + '/11/diffs?per_page=100'], 'response': paths},
+            {'expect': [endpoint + '/11/approvals'], 'response': {'approved_by': [
+                {'user': {'username': 'once'}}, {'user': {'username': 'twice'}}]}},
+            {'expect': ['users?username=twice'],
+             'response': [{'id': 2, 'username': 'twice', 'state': 'active'}]},
+        ], timeout=15)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertTrue(result['ready'])
+        self.assertEqual(2, result['needed'])
+        self.assertEqual([('twice', 'path_history')],
+                         [(c['username'], c['level']) for c in result['candidates']])
+        self.assertFalse(state['steps'])
+        self.assertTrue(all('--method' not in call['args'] for call in state['calls']))
+
+    def test_suggest_stops_for_draft_or_empty_history(self):
+        no_ci = {'sha': SHA, 'head_pipeline': None}
+        for draft in (True, False):
+            steps = [
+                {'response': {**(MR if draft else no_ci), 'author': {'username': 'author'}, 'draft': draft}},
+                *([] if draft else [{'expect': ['projects/g%2Fp/pipelines?per_page=1'], 'response': []}]),
+                {'expect': ['projects/g%2Fp/merge_requests/12/approval_rules'], 'response': []},
+                {'expect': ['user'], 'response': {'username': 'me'}},
+            ]
+            if not draft:
+                steps.append({'response': []})
+            proc, state = self.call('gitlab-mr', ['reviewers', 'suggest', '12', '-R', 'g/p'], steps)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            result = json.loads(proc.stdout)
+            self.assertEqual(not draft, result['ready'])
+            self.assertEqual([], result['candidates'])
+            self.assertFalse(state['steps'])
+            if draft:
+                self.assertEqual('draft', result['not_ready_reason'])
+            else:
+                self.assertEqual('no_evidence', result['stop_reason'])
+
+    def test_assignees_add_preserves_author_and_reads_back(self):
+        author = {'id': 1, 'username': 'author'}
+        me = {'id': 2, 'username': 'me', 'state': 'active'}
+        endpoint = 'projects/g%2Fp/merge_requests/12'
+        proc, state = self.call('gitlab-mr', ['assignees', 'add', '12', '-R', 'g/p'], [
+            {'expect': ['user'], 'response': me},
+            {'expect': ['users?username=me'], 'response': [me]},
+            {'expect': [endpoint], 'response': {'author': author, 'assignees': [author]}},
+            {'expect': ['PUT', endpoint], 'response': {}},
+            {'expect': [endpoint], 'response': {'assignees': [author, me]}},
+        ])
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertFalse(state['steps'])
+        self.assertEqual({'assignee_ids': [1, 2]}, state['calls'][3]['body'])
+        result = json.loads(proc.stdout)
+        self.assertTrue(result['changed'])
+        self.assertEqual(['me'], result['added'])
+        self.assertEqual(['author', 'me'], result['assignees'])
 
     def test_branch_scan_cli_paginates_and_keeps_settings_separate(self):
         settings = {'default_branch': 'main', 'merge_method': 'ff', 'only_allow_merge_if_pipeline_succeeds': True,

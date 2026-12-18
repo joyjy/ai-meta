@@ -1,53 +1,36 @@
 ---
 name: doc-arch-review
-description: Review architecture and durable docs for correctness, completeness, ownership, source-of-truth boundaries, change guidance, ADR fit, source maps, OKF and doc-root layering.
+description: 编写、更新或评审架构文档、source-map、ADR 与长期文档，或将已实现的 docs/plan/ 沉淀收尾为正式文档；校验正确性、唯一事实源、变更指引与 OKF 分层标准。Use when drafting, updating, or reviewing architecture/durable docs, source maps, ADRs, OKF docs, or promoting/closing implemented plans.
 ---
 
 # doc-arch-review
 
-Find architecture-doc gaps that could mislead implementation, migration, ownership, or operations. Default to review-only.
+用于编写、更新或评审架构与长期文档，防止文档与真实实现脱节、事实源冲突或 `docs/plan/` 长期积灰。默认只读评审，收到编辑授权后直接按归属修订。
 
-## Routing
+## 核心触发与按需参考
 
-- Start with the named artifact and minimum adjacent docs. Read only source fragments needed to verify a material claim.
-- Repo-wide architecture or structural ownership review: read `references/repo-architecture-review.md`. Read `../../docs/architecture/source-map-contract.md` directly only for a source-map review or changes to major roots, ownership, generators, or primary entrypoints. A named-document review stays on its claims.
-- ADR admission, placement, or review: read `references/decision-records.md`. Post-implementation history placement additionally reads `references/history-placement.md`.
-- Plan closeout — a `docs/plan/` file that is implemented, superseded by a newer canonical copy, or stale: read `references/history-placement.md`.
-- OKF / knowledge bundle / doc-root taxonomy review: read `references/okf-standard.md`; read `references/okf-spec.md` only for unresolved conformance or claimed conflict.
-- OKF architecture restructuring or BMAD compatibility: directly read `references/okf-architecture-layout.md`.
-- OKF preview / footnote / embed / citation behavior: directly read `references/okf-reference-preset-proposal.md`. New OKF object proposals directly use `templates/okf-knowledge-object.md`.
-- Mixed evidence levels: directly read `../../docs/reference/evidence-classification.md`; keep output in domain language.
+- **确定性预检**：开始前运行 `~/.ai/scripts/check-docs-hygiene <root>`，直接获取 `docs/plan/` 积压、OKF `type` frontmatter 缺失与断链清单。
+- **新建或大改架构/长期文档**：先读 `references/okf-standard.md` 对齐对象边界、事实源与分层（存在规范冲突才读 `references/okf-spec.md`；需结构重组读 `references/okf-architecture-layout.md`；新建知识对象用 `templates/okf-knowledge-object.md`）。
+- **已实现 plan 沉淀与收尾**：读 `references/history-placement.md`，将仍有效的契约/边界升入正式架构文档，过时 plan 归档或清理。
+- **全仓架构或 `source-map` 变更**：读 `references/repo-architecture-review.md` 与 `../../docs/architecture/source-map-contract.md`。
+- **ADR 准入与评审**：读 `references/decision-records.md`（ADR 不是默认产物，不满足正向准入条件时留注释或架构正文）。
+- **混合证据分级**：读 `../../docs/reference/evidence-classification.md`。
 
-## Boundaries
+## 分工与落点边界
 
-- Entry-doc slimming, duplicated rules, context cleanup, and loading-path migration belong to `agent-doc-hygiene`; report exact duplication paths, and include only already-authorized small dedupes.
-- Durable docs hold current facts, boundaries, decisions, invariants, and change guidance. Pure plans belong under `docs/plan/` in the project-control directory that owns the project's `index.md`; this directory may be separate from the source repo. Never infer a plan destination from the current repo or worktree, and do not place an unimplemented plan in source-repo `docs/` unless the user explicitly names that repo path. ADR is not the default.
-- Preserve valid topology, ownership, source pointers, decisions, and safety history. Markdown and ordinary links remain the portable source; renderer views are enhancements.
+- Agent 入口瘦身、重复规则清理归 `agent-doc-hygiene`；本 skill 聚焦产品/工程架构语义与长期文档严谨性。
+- 长期文档只保存**当前有效事实、边界、决策、不变量与变更指引**；未实现计划归项目控制目录 `docs/plan/`（由 `route-context` 解析）。
 
-## Review Axes
+## 评审五轴与严重度
 
-- **Completeness**: material scope, audience, topology, ownership, flows, source map, invariants, risks, freshness, and change guidance exist.
-- **Correctness**: paths, modules, commands, generated artifacts, flows, owners, and pointers match authoritative reality.
-- **Consistency**: nearby docs do not conflict or place one fact under competing owners.
-- **Maintainability**: current facts stay separate from plans, history, rules, and runbooks; links remain stable.
-- **Change guidance**: maintainers can see boundaries, affected layers, validation, owners, decisions, and risks.
+1. **正确性**：路径、模块、命令、生成物、流程与 owner 核对真实代码与运行态。
+2. **完整性**：范围、拓扑、归属、主流程、不变量、风险与变更指引齐备（仅当缺失会影响决策时提为 finding）。
+3. **一致性**：相邻文档无冲突，同一事实仅有一个 canonical owner。
+4. **可维护性**：当前事实与计划、历史、runbook 清晰分离，链接稳定。
+5. **变更指引**：维护者能直接看出影响层、校验入口、风险与决策依据。
 
-## Severity
+严重度：`P0` 导致危险或不可能操作；`P1` 错误/模糊的边界或事实源易致错误实现；`P2` 明显维护成本；`P3` 纯措辞改进。
 
-- `P0`: directs a dangerous or impossible change.
-- `P1`: unclear or wrong boundary/source of truth/risk likely causes a bad implementation or operation.
-- `P2`: missing or duplicated architecture context creates meaningful maintenance cost.
-- `P3`: worthwhile clarity or terminology issue unlikely to cause a bad decision.
+## 输出
 
-## Workflow
-
-1. Fix the review target and whether edits are authorized.
-2. Load route-triggered direct references and verify claims against authoritative paths or systems.
-3. Apply the five axes; promote missing context to a finding only when it can change a decision.
-4. Separate architecture, documentation-layer, completeness, and preflight-only signals.
-5. Put severity-ordered findings first with exact evidence and a correction or decision.
-6. For authorized edits, preserve decisions, move content only to a clear owner, then verify links, paths, pointers, doc-root rules, and decision usefulness.
-
-## Output
-
-For review-only work, use only applicable sections: `Findings`, `Completeness`, `Source Health Signals`, `Open Questions`, `Overall`. If no material finding exists, say so and name residual unverified scope. For edit work, report files changed, content moved or retained, quality improvement, and verification.
+只读评审按严重度先给 `Findings`（含精确证据与修正建议），再按需附 `Completeness` / `Open Questions` / `Overall`；无实质问题直接说明并标出未核实范围。授权编辑后简报改了哪些文件、迁移内容与链接/路径核验结果。

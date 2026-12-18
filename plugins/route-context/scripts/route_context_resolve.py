@@ -390,6 +390,8 @@ def _available_projects() -> dict[str, dict[str, Any]]:
         return projects
 
     for index_path in indexes:
+        if (index_path.parent / ".git").is_file():
+            continue
         try:
             lines = index_path.read_text(encoding="utf-8").splitlines()
             header = "\n".join(lines[:30])
@@ -552,6 +554,15 @@ def resolve_route_context(prompt: str, cwd: str | Path) -> dict[str, Any]:
         EN_DURABLE_DOC_RE.search(prompt)
         or any(term in prompt for term in ZH_DURABLE_DOC_TERMS)
     )
+    if durable_doc_requested:
+        doc_arch_skill = str(REPO_ROOT / "skills" / "doc-arch-review" / "SKILL.md")
+        okf_ref = str(REPO_ROOT / "skills" / "doc-arch-review" / "references" / "okf-standard.md")
+        resolved_paths["doc_arch_review"] = doc_arch_skill
+        resolved_paths["okf_standard"] = okf_ref
+        notes.append(
+            f"Architecture/durable doc intent detected: follow {doc_arch_skill} (OKF baseline: {okf_ref}) "
+            "and run ~/.ai/scripts/check-docs-hygiene <root>."
+        )
 
     plan_mentioned = bool(PLAN_RE.search(prompt) or ZH_PLAN_ARTIFACT_RE.search(prompt))
     explicit_project = bool(
@@ -582,6 +593,30 @@ def resolve_route_context(prompt: str, cwd: str | Path) -> dict[str, Any]:
             notes.append(
                 "plan defaults to <project_root>/docs/plan only after a project is resolved."
             )
+
+    # Auto-detect team code-conventions marker in nearest AGENTS.md / CLAUDE.md
+    cur = cwd_path
+    for _ in range(5):
+        for fname in ("AGENTS.md", "CLAUDE.md"):
+            anchor = cur / fname
+            if anchor.is_file():
+                try:
+                    head_text = anchor.read_text(encoding="utf-8", errors="ignore")[:8192]
+                except OSError:
+                    continue
+                cc_match = re.search(
+                    r"code-conventions:begin\s+links|coding-conventions:begin\s+(?!preferences\b)([A-Za-z0-9_-]+)",
+                    head_text,
+                )
+                if cc_match:
+                    resolved_paths["code_conventions_anchor"] = str(anchor)
+                    notes.append(
+                        f"Detected team code-conventions marker in {anchor}; read corresponding conventions via coding-conventions skill before editing."
+                    )
+                    break
+        if "code_conventions_anchor" in resolved_paths or (cur / ".git").exists() or cur.parent == cur:
+            break
+        cur = cur.parent
 
     return {
         "schema": "route_context.v0",

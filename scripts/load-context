@@ -2,4 +2,23 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec python3 "$SCRIPT_DIR/load_context.py" "$@"
+
+select_python() {
+  if python3 -c "import yaml" >/dev/null 2>&1; then
+    printf '%s\n' python3
+    return 0
+  fi
+  for cand in /opt/homebrew/bin/python3.* /usr/local/bin/python3.* /usr/bin/python3; do
+    case "$cand" in
+      *-config|*\*) continue ;;
+    esac
+    if [ -x "$cand" ] && "$cand" -c "import yaml" >/dev/null 2>&1; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  printf '%s\n' python3
+}
+
+PYTHON=$(select_python)
+exec "$PYTHON" "$SCRIPT_DIR/load_context.py" "$@"

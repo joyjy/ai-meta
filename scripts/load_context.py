@@ -116,10 +116,17 @@ def register_session(route: str) -> dict[str, Any]:
         lines = completed.stderr.strip().splitlines() or [f"rs session note exited {completed.returncode}"]
         return {"status": "failed", "reason": lines[-1][:200]}
     try:
-        record = json.loads(completed.stdout)["record"]
-        return {"status": "registered", "address": f"{record['client']}:{record['sessionId']}"}
+        result = json.loads(completed.stdout)
+        record = result["record"]
+        registration: dict[str, Any] = {"status": "registered", "address": f"{record['client']}:{record['sessionId']}"}
     except (json.JSONDecodeError, KeyError, TypeError):
         return {"status": "failed", "reason": "rs session note did not return a record"}
+    conflict = result.get("contextConflict")
+    if isinstance(conflict, dict) and isinstance(conflict.get("message"), str):
+        addresses = conflict.get("addresses")
+        if isinstance(addresses, list) and addresses and all(isinstance(a, str) for a in addresses):
+            registration["context_conflict"] = {"message": conflict["message"], "addresses": addresses}
+    return registration
 
 
 def select(args: argparse.Namespace) -> dict[str, Any]:
@@ -135,7 +142,14 @@ def select(args: argparse.Namespace) -> dict[str, Any]:
                         path=str(path))
     try:
         data, body = load_context(path, abbr)
-    except (OSError, ValueError, load_yaml_module().YAMLError) as exc:
+    except Exception as exc:
+        yaml_error: type[BaseException] | tuple[type[BaseException], ...] = ()
+        try:
+            yaml_error = load_yaml_module().YAMLError
+        except ValueError:
+            pass
+        if not isinstance(exc, (OSError, ValueError, yaml_error)):
+            raise
         raise LoadError("context_invalid", str(exc), path=str(path)) from exc
 
     workstreams = data["workstreams"]

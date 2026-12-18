@@ -15,3 +15,4 @@ agent-frictions.md
 !.agents/
 !.agents/plugins/
 !.agents/plugins/marketplace.json
+agent-state/bin/

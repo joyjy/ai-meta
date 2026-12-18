@@ -57,12 +57,14 @@ READY_ADMISSION = {
     "decision": "checkpoint_ready",
     "checked": ["task:no-actionable-work"],
     "actionable": [],
+    "recall": {"skipped": "transcript_unavailable: synthetic workflow fixture"},
 }
 CONTINUE_ADMISSION = {
     "schema": "save-context.admission.v1",
     "decision": "continue_work",
     "checked": ["gitlab:pipeline:792714=failed"],
     "actionable": ["diagnose pipeline 792714 before checkpoint"],
+    "recall": {"skipped": "transcript_unavailable: synthetic workflow fixture"},
 }
 MAINLINE_CONTEXT = """---
 # context: project=amt; mainline=active; workstreams=0()
@@ -170,7 +172,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
         self.assertEqual("blocked", receipt["stages"]["admission"]["status"])
         self.assertEqual([], runner.calls)
         self.assertEqual(
-            {"preflight", "audit", "context"},
+            {"recall", "preflight", "audit", "context"},
             {
                 name
                 for name, stage in receipt["stages"].items()

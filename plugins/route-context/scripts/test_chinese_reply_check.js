@@ -28,3 +28,14 @@ test('English progress lines do not block, but remind on the next prompt', () =>
   assert.deepEqual(chineseReplyCheck(transcript('UserPromptSubmit', [...items, human('然后呢'), say('好的。')])), {});
   assert.match(chineseReplyCheck(transcript('UserPromptSubmit', [...items, human('然后呢')])).hookSpecificOutput.additionalContext, /Now handle/);
 });
+
+test('the loop-ledger status line a goal reply repeats is not English prose', () => {
+  const items = [human('/goal 账本'), say('LL: ll-ff-9b71018f03dc | status=active | hot=92989543569b\n\n评审还在运行，结果回来后继续。')];
+  assert.deepEqual(chineseReplyCheck(transcript('Stop', items)), {});
+  assert.deepEqual(chineseReplyCheck(transcript('UserPromptSubmit', [...items, human('继续')])), {});
+});
+
+test('an English sentence inside a Chinese reply is not a switch to English', () => {
+  const items = [human('看下日志'), say('日志里只有这一行报错：\n\nConnection reset by peer while reading the response body from upstream')];
+  assert.deepEqual(chineseReplyCheck(transcript('Stop', items)), {});
+});

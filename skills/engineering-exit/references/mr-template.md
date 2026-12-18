@@ -100,3 +100,15 @@ MR/PR 创建或更新后，回读刚写入的 exact 对象一次，确认实际 
 随后，若项目存在适用 CI，查询一次绑定当前 HEAD 的 run/pipeline；无 CI 则记录 not applicable。若 run/pipeline 尚未物化，只允许一次短时 bounded retry 来确认 attachment。仍不可见时保留 exact MR/PR、HEAD、attachment 缺口和后续 oracle，不将其记为交付验收通过。
 
 当前任务的 CI 等待、异步结果接续与暂停边界统一遵循 `~/.ai/instructions.md` 的「异步执行与结果收口」。已绑定 run/pipeline 时保留 ID、URL、HEAD 和状态；pending/running 按该规则安排接续，terminal 结果核对 source/revision 后按本次 acceptance 收口。MR 写入成功、CI attachment 成功和交付验收通过分别判断；本 reference 不另设等待授权门槛。
+
+## Assignee And Reviewers
+
+本次创建或更新了 MR 时执行；`l3` 不建 MR，不适用。
+
+1. 回读后运行 `gitlab-mr assignees add <MR>`，把当前用户追加为 assignee，保留原有 assignee。
+2. 项目 context 写明该仓库不请评审人（例如一直由本人独自合并）时，到此为止。否则运行 `gitlab-mr reviewers suggest <MR>`。项目 context 记录了该仓库或该 MR 的评审人时，用 `--prefer <username>` 传入。按输出处理：
+   - `ready=false`：MR 是 Draft，或 head pipeline 未成功、尚未生成，不请评审，报告原因。从没跑过 pipeline 的仓库视为没有 CI，不受此限。pipeline 未终态时，按上节的等待边界接续，成功后重跑本步。
+   - `stop_reason=enough_reviewers`：不加。
+   - `candidates` 非空：用 `gitlab-mr reviewers add <MR> --user <username>`（每人一个 `--user`）加入，报告每人的 `level` 和 `evidence`。
+   - `stop_reason=no_evidence`：不加，在答复最后请用户指定评审人。
+3. 只按脚本给出的证据挑人，不从 project 或 group members 里挑。

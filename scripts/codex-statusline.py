@@ -28,6 +28,31 @@ TOOL = {
 }
 
 
+def _extract_permission_mode(state, thread):
+    perms = thread.get("permissions") if isinstance(thread.get("permissions"), dict) else {}
+    approval = (
+        thread.get("approval_policy")
+        or perms.get("approval_policy")
+        or state.get("approval_policy")
+        or thread.get("permission_mode")
+        or state.get("permission_mode")
+    )
+    sandbox = (
+        thread.get("sandbox_mode")
+        or perms.get("sandbox_mode")
+        or state.get("sandbox_mode")
+    )
+    if isinstance(sandbox, dict):
+        sandbox = sandbox.get("mode") or sandbox.get("type")
+    if sandbox == "danger-full-access":
+        return "danger"
+    if approval == "never":
+        return "full-auto" if sandbox == "workspace-write" else "auto-all"
+    if sandbox == "read-only":
+        return "read-only"
+    return approval or sandbox or ""
+
+
 def render(state):
     thread = state.get("thread", {})
     model = thread.get("model", {})
@@ -47,6 +72,7 @@ def render(state):
         "cwd": thread.get("workspace", {}).get("cwd"),
         "model": {"display_name": model.get("display_name")},
         "effort": {"level": model.get("reasoning_level")},
+        "permission_mode": _extract_permission_mode(state, thread),
         "context_window": {
             "total_input_tokens": context.get("used_tokens"),
             "context_window_size": context.get("context_window_size"),

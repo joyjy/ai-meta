@@ -25,6 +25,8 @@
 - `gitlab-mr update <mr> --title <title>`
 - `gitlab-mr update <mr> --replace <old> <new> [--replace <old> <new> ...] [--title <title>]`
 - `gitlab-mr reviewers add <mr> --user <username> [--expected-head-sha <sha>]`
+- `gitlab-mr reviewers suggest [<mr>] [--prefer USERNAME]... [--max N] [--days D]` 只读查询评审人建议。调用方按 JSON 中的 `ready` 和 `stop_reason` 判断是否继续。按 `candidates` 的顺序展示候选人和依据。
+- `gitlab-mr assignees add [<mr>] [--user USERNAME]...` 追加负责人。省略 `--user` 时，命令添加当前 GitLab 用户。写入后，命令读回并核对原有和新增的负责人。
 - `gitlab-mr comments list <mr> [--state unresolved] [--author <username>]`
 - `gitlab-mr comments add --inline <mr> --file <path> --line <line> --message-file <file>`
 - `gitlab-mr comments add --general <mr> --message-file <file>`：发布顶层、可解决的 discussion（如阻塞性评审），写后核对 `resolvable: true`；不要改用 Notes API，它创建的是不可解决的普通评论。

@@ -123,6 +123,7 @@ plugin marketplace 和独立 plugin 目录；`~/.codex` 中的安装缓存、启
 - 命令文件只做薄入口，具体流程进入 skill、script 或 durable docs。
 - 客户端目录只做最后一跳适配，不成为跨工具事实源。
 - 显式调用策略必须在 Claude 和 Codex 的元数据层同时表达，并由 `scripts/check-skill-invocation-policies` 在安装前校验。
+- 共享 `skills/*/SKILL.md` 与 `skills/*/references/*.md` 正文由 `scripts/check_skill_content.py`（经 `check-skill-invocation-policies` 串联）在安装前校验：禁止相对 Markdown 断链，禁止正文混入未声明的单端专属原语（`AskUserQuestion`、`TodoWrite`、`MultiEdit`、`NotebookEdit`、`.cursor/rules`）。
 
 ## Change Guidance
 

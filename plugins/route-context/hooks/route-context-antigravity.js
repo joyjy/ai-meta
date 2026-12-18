@@ -7,6 +7,7 @@
 const { execFileSync } = require('child_process');
 const path = require('path');
 const { callBudget, takeCmuxMessages, renderMessages } = require('./agent-inbox');
+const { isDoorbell } = require('./wake-guard');
 
 function readStdin(done) {
   let input = '';
@@ -87,8 +88,9 @@ function routeContext(data) {
   }
 
   const rawPrompt = typeof data.lastUserInput === 'string' ? data.lastUserInput : '';
-  const prompt = rawPrompt.replace(/<task-notification>[\s\S]*?<\/task-notification>/g, '');
-  if (!prompt.trim()) {
+  const prompt = rawPrompt.replace(
+    /<(task-notification|agent-message|peer-messages)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '');
+  if (!prompt.trim() || isDoorbell(prompt)) {
     return '';
   }
 
