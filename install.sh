@@ -180,18 +180,35 @@ link_if_unclaimed "$AI/instructions.md" "$HOME/.agents/AGENTS.md"
 echo "  ok: ~/.codex/config.toml developer_instructions <- instructions.codex.md"
 
 echo ""
-echo "[antigravity] shared instructions, skills and command aliases"
+echo "[antigravity] workspace-scoped instructions, skills and command aliases"
+AGY_WS="${AI_META_ANTIGRAVITY_WORKSPACE:-$HOME/Documents/projects}"
 # Antigravity cuts each rule file at 24,000 bytes on a line boundary, silently.
-for rule_file in instructions.md instructions.antigravity.md; do
-  if [ "$(wc -c < "$REPO/$rule_file")" -gt 24000 ]; then
-    echo "  FAIL: $rule_file is over Antigravity's 24,000-byte rule limit" >&2
-    exit 1
+mkdir -p "$AI/antigravity"
+{
+  cat "$REPO/instructions.md"
+  printf '\n'
+  cat "$REPO/instructions.antigravity.md"
+} > "$AI/antigravity/GEMINI.md"
+if [ "$(wc -c < "$AI/antigravity/GEMINI.md")" -gt 24000 ]; then
+  echo "  FAIL: combined GEMINI.md is over Antigravity's 24,000-byte rule limit" >&2
+  exit 1
+fi
+# Disconnect legacy global Antigravity links so non-code workspaces (e.g. novel vault) stay clean.
+for pair in \
+  "$HOME/.gemini/config/AGENTS.md|$AI/instructions.md" \
+  "$HOME/.gemini/GEMINI.md|$AI/instructions.antigravity.md" \
+  "$HOME/.gemini/config/skills|$AGENTS_SKILLS"; do
+  dst="${pair%%|*}"
+  expected_src="${pair#*|}"
+  if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$expected_src" ]; then
+    rm -f "$dst"
+    echo "  removed global antigravity link: $dst"
   fi
 done
-link_if_unclaimed "$AI/instructions.md" "$HOME/.gemini/config/AGENTS.md"
-link_if_unclaimed "$AI/instructions.antigravity.md" "$HOME/.gemini/GEMINI.md"
-link_if_unclaimed "$AGENTS_SKILLS" "$HOME/.gemini/config/skills"
-python3 - "$REPO/commands" "$AI/antigravity/command-skills" "$HOME/.gemini/config/skills.json" <<'PY'
+# Mount Antigravity rules, skills and command aliases inside the code workspace only.
+symlink "$AI/antigravity/GEMINI.md" "$AGY_WS/GEMINI.md"
+symlink "$AGENTS_SKILLS" "$AGY_WS/.agents/skills"
+python3 - "$REPO/commands" "$AI/antigravity/command-skills" "$AGY_WS/.agents/skills.json" "$HOME/.gemini/config/skills.json" <<'PY'
 import json
 from pathlib import Path
 import shutil
@@ -199,7 +216,8 @@ import sys
 
 commands_dir = Path(sys.argv[1])
 out_dir = Path(sys.argv[2]).expanduser().resolve()
-skills_json = Path(sys.argv[3])
+ws_skills_json = Path(sys.argv[3])
+global_skills_json = Path(sys.argv[4])
 entry_path = str(out_dir)
 legacy_entry_path = "~/.ai/antigravity/command-skills"
 
@@ -237,7 +255,20 @@ for existing in sorted(out_dir.iterdir()):
         shutil.rmtree(existing)
         print(f"  removed stale alias: {existing}")
 
-data = json.loads(skills_json.read_text(encoding="utf-8")) if skills_json.exists() else {}
+# Remove command-skills from global ~/.gemini/config/skills.json if present.
+if global_skills_json.exists():
+    gdata = json.loads(global_skills_json.read_text(encoding="utf-8"))
+    gentries = [
+        item for item in gdata.get("entries", [])
+        if not (isinstance(item, dict) and item.get("path") in {entry_path, legacy_entry_path})
+    ]
+    if len(gentries) != len(gdata.get("entries", [])):
+        gdata["entries"] = gentries
+        global_skills_json.write_text(json.dumps(gdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"  removed global command-skills entry from {global_skills_json}")
+
+# Register command-skills inside workspace .agents/skills.json.
+data = json.loads(ws_skills_json.read_text(encoding="utf-8")) if ws_skills_json.exists() else {}
 entries = [
     item for item in data.get("entries", [])
     if not (isinstance(item, dict) and item.get("path") == legacy_entry_path)
@@ -248,11 +279,11 @@ if not any(isinstance(item, dict) and item.get("path") == entry_path for item in
     changed = True
 if changed:
     data["entries"] = entries
-    skills_json.parent.mkdir(parents=True, exist_ok=True)
-    skills_json.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"  registered: {entry_path} in {skills_json}")
+    ws_skills_json.parent.mkdir(parents=True, exist_ok=True)
+    ws_skills_json.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"  registered: {entry_path} in {ws_skills_json}")
 else:
-    print(f"  ok (registered): {entry_path} in {skills_json}")
+    print(f"  ok (registered): {entry_path} in {ws_skills_json}")
 PY
 
 # ── scripts ───────────────────────────────────────────────────────────────────
