@@ -75,7 +75,18 @@ publish_project_skill() {
 }
 
 echo "==> ai-meta install (repo: $REPO)"
-mkdir -p "$AI/agents/opencode" "$AI/agents/claude"
+
+LOCAL_SKIP_SKILLS=(coding-conventions jev-evaluation)
+LOCAL_SKIP_COMMANDS=(cc.md)
+
+is_in_list() {
+  local needle="$1"; shift
+  local item
+  for item in "$@"; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
 
 
 echo ""
@@ -94,7 +105,12 @@ symlink "$REPO/route-context.json" "$AI/route-context.json"
 echo ""
 echo "[commands] commands/ -> ~/.ai/commands/"
 for f in "$REPO/commands"/*.md; do
-  symlink "$f" "$AI/commands/$(basename "$f")"
+  base="$(basename "$f")"
+  if is_in_list "$base" "${LOCAL_SKIP_COMMANDS[@]}"; then
+    cleanup_ai_command_symlink "$base"
+    continue
+  fi
+  symlink "$f" "$AI/commands/$base"
 done
 for name in aa.md load-context.md save-context.md; do
   cleanup_ai_command_symlink "$name"
@@ -103,16 +119,9 @@ done
 # ── skills ────────────────────────────────────────────────────────────────────
 echo ""
 echo "[skills] skills/ -> ~/.ai/skills/"
-cleanup_skill_symlink "$AI/skills" "dd"
-cleanup_skill_symlink "$AI/skills" "ff"
-cleanup_skill_symlink "$AI/skills" "agent-assignment"
-cleanup_skill_symlink "$AI/skills" "agent-status"
-cleanup_skill_symlink "$AI/skills" "architecture-review"
-cleanup_skill_symlink "$AI/skills" "daily-review"
-cleanup_skill_symlink "$AI/skills" "document-slimming"
-cleanup_skill_symlink "$AI/skills" "ll"
-cleanup_skill_symlink "$AI/skills" "lark-ticket-insights"
-cleanup_skill_symlink "$AI/skills" "rr"
+for name in dd ff agent-assignment agent-status architecture-review daily-review document-slimming ll lark-ticket-insights rr larkbot beacon-say vikunja-snippets mms-ui-client "${LOCAL_SKIP_SKILLS[@]}"; do
+  cleanup_skill_symlink "$AI/skills" "$name"
+done
 for d in "$REPO/skills"/*/; do
   if [ -L "${d%/}" ]; then
     continue
@@ -120,19 +129,18 @@ for d in "$REPO/skills"/*/; do
   if [ ! -f "$d/SKILL.md" ]; then
     continue
   fi
-  symlink "$d" "$AI/skills/$(basename "$d")"
+  name="$(basename "$d")"
+  if is_in_list "$name" "${LOCAL_SKIP_SKILLS[@]}"; then
+    continue
+  fi
+  symlink "$d" "$AI/skills/$name"
 done
 
 echo ""
 echo "[codex skills] skills/ -> ~/.agents/skills/"
-cleanup_skill_symlink "$AGENTS_SKILLS" "agent-assignment"
-cleanup_skill_symlink "$AGENTS_SKILLS" "agent-status"
-cleanup_skill_symlink "$AGENTS_SKILLS" "architecture-review"
-cleanup_skill_symlink "$AGENTS_SKILLS" "daily-review"
-cleanup_skill_symlink "$AGENTS_SKILLS" "document-slimming"
-cleanup_skill_symlink "$AGENTS_SKILLS" "ll"
-cleanup_skill_symlink "$AGENTS_SKILLS" "lark-ticket-insights"
-cleanup_skill_symlink "$AGENTS_SKILLS" "rr"
+for name in agent-assignment agent-status architecture-review daily-review document-slimming ll lark-ticket-insights rr larkbot beacon-say vikunja-snippets mms-ui-client "${LOCAL_SKIP_SKILLS[@]}"; do
+  cleanup_skill_symlink "$AGENTS_SKILLS" "$name"
+done
 for d in "$REPO/skills"/*/; do
   if [ -L "${d%/}" ]; then
     continue
@@ -140,19 +148,12 @@ for d in "$REPO/skills"/*/; do
   if [ ! -f "$d/SKILL.md" ]; then
     continue
   fi
-  symlink "$d" "$AGENTS_SKILLS/$(basename "$d")"
+  name="$(basename "$d")"
+  if is_in_list "$name" "${LOCAL_SKIP_SKILLS[@]}"; then
+    continue
+  fi
+  symlink "$d" "$AGENTS_SKILLS/$name"
 done
-
-echo ""
-echo "[project skills] owner repos -> shared discovery"
-larkbot_project_root="${AI_META_LARKBOT_PROJECT_ROOT:-$HOME/Documents/me/Projects/larkbot}"
-publish_project_skill "larkbot" "$larkbot_project_root/skills/larkbot"
-agent_pulse_project_root="${AI_META_AGENT_PULSE_PROJECT_ROOT:-$HOME/Documents/me/Projects/agent-pulse}"
-publish_project_skill "beacon-say" "$agent_pulse_project_root/skills/beacon-say"
-tandem_knowledge_root="${AI_META_TANDEM_KNOWLEDGE_ROOT:-$HOME/Documents/projects/tandem/knowledge}"
-publish_project_skill "vikunja-snippets" "$tandem_knowledge_root/skills/vikunja-snippets"
-i18n_resource_project_root="${AI_META_I18N_RESOURCE_PROJECT_ROOT:-$HOME/Documents/projects/idp-i18n-resource}"
-publish_project_skill "mms-ui-client" "$i18n_resource_project_root/skills/mms-ui-client"
 
 for name in \
   bmad-create-ux-design \
@@ -170,56 +171,13 @@ for name in \
   cleanup_skill_symlink "$AI/skills" "$name"
 done
 
-# ── tool-layer dirs (整目录软链，首次安装时建立) ──────────────────────────────
+# ── tool-layer (本机仅保留 Codex CLI 与 Antigravity) ──────────────────────────
 echo ""
-echo "[tool-layer] ~/.config/opencode & ~/.claude -> ~/.ai/"
-
-declare -A TOOL_DIRS=(
-  ["$HOME/.config/opencode/commands"]="$AI/commands"
-  ["$HOME/.config/opencode/agents"]="$AI/agents/opencode"
-  ["$HOME/.config/opencode/skills"]="$AI/skills"
-  ["$HOME/.config/opencode/AGENTS.md"]="$AI/instructions.md"
-  ["$HOME/.claude/commands"]="$AI/commands"
-  ["$HOME/.claude/agents"]="$AI/agents/claude"
-  ["$HOME/.claude/skills"]="$AI/skills"
-  ["$HOME/.claude/CLAUDE.md"]="$AI/instructions.md"
-  ["$HOME/.codex/AGENTS.md"]="$AI/instructions.md"
-)
-
-for dst in "${!TOOL_DIRS[@]}"; do
-  src="${TOOL_DIRS[$dst]}"
-  if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then
-    echo "  ok (exists): $dst"
-  else
-    symlink "$src" "$dst"
-  fi
-done
-
-echo ""
-echo "[claude] Claude-only rules -> ~/.claude/rules/"
-# ~/.claude/rules/*.md load at launch, so ~/.claude/CLAUDE.md stays a plain link to the core.
-mkdir -p "$AI/rules/claude"
-for f in "$REPO/rules/claude"/*.md; do
-  symlink "$f" "$AI/rules/claude/$(basename "$f")"
-done
-for link in "$AI/rules/claude"/*.md; do
-  if [ -L "$link" ] && [ ! -e "$link" ]; then
-    rm -f "$link"
-    echo "  removed stale rule: $link"
-  fi
-done
-link_if_unclaimed "$AI/rules/claude" "$HOME/.claude/rules"
-
-echo ""
-echo "[codex] Codex-only rules -> developer_instructions"
+echo "[codex] shared instructions and Codex-only rules"
+symlink "$AI/instructions.md" "$HOME/.codex/AGENTS.md"
+link_if_unclaimed "$AI/instructions.md" "$HOME/.agents/AGENTS.md"
 "$REPO/scripts/sync-codex-instructions" sync >/dev/null
 echo "  ok: ~/.codex/config.toml developer_instructions <- instructions.codex.md"
-
-echo ""
-echo "[kimi/pi] shared instructions and skills"
-link_if_unclaimed "$AI/instructions.md" "$HOME/.agents/AGENTS.md"
-link_if_unclaimed "$AI/instructions.md" "$HOME/.pi/agent/AGENTS.md"
-link_if_unclaimed "$AGENTS_SKILLS" "$HOME/.pi/agent/skills"
 
 echo ""
 echo "[antigravity] shared instructions, skills and command aliases"
@@ -249,6 +207,8 @@ out_dir.mkdir(parents=True, exist_ok=True)
 expected = set()
 
 for src in sorted(commands_dir.glob("*.md")):
+    if src.name in {"cc.md"}:
+        continue
     name = src.stem
     expected.add(name)
     text = src.read_text(encoding="utf-8")
@@ -297,44 +257,21 @@ PY
 
 # ── scripts ───────────────────────────────────────────────────────────────────
 echo ""
-echo "[scripts] selected helpers -> ~/.ai/scripts/"
-# The two status line entries exec the shared renderer next to them.
+echo "[scripts] personal helpers -> ~/.ai/scripts/"
 symlink "$REPO/scripts/statusline" "$AI/scripts/statusline"
-symlink "$REPO/scripts/claude-statusline" "$AI/scripts/claude-statusline"
 symlink "$REPO/scripts/antigravity-statusline" "$AI/scripts/antigravity-statusline"
 symlink "$REPO/scripts/codex-statusline.py" "$AI/scripts/codex-statusline.py"
-symlink "$REPO/scripts/claude-notify" "$AI/scripts/claude-notify"
-symlink "$REPO/agent-state/agent-state" "$AI/scripts/agent-state"
-symlink "$REPO/agent-state/agent-state" "$HOME/.local/bin/agent-state"
 symlink "$REPO/scripts/check-docs-hygiene" "$AI/scripts/check-docs-hygiene"
 symlink "$REPO/scripts/clean-codex-logs.sh" "$AI/scripts/clean-codex-logs.sh"
 symlink "$REPO/scripts/codex-approval-records.sh" "$AI/scripts/codex-approval-records.sh"
-symlink "$REPO/scripts/gitlab-mr" "$AI/scripts/gitlab-mr"
-symlink "$REPO/scripts/gitlab-ci" "$AI/scripts/gitlab-ci"
-symlink "$REPO/scripts/gitlab-project-lint" "$AI/scripts/gitlab-project-lint"
-symlink "$REPO/scripts/gitlab-inline-comment" "$AI/scripts/gitlab-inline-comment"
-symlink "$REPO/scripts/mr-comments.sh" "$AI/scripts/mr-comments.sh"
 symlink "$REPO/scripts/project-line-counts" "$AI/scripts/project-line-counts"
 symlink "$REPO/scripts/context-ff-merge" "$AI/scripts/context-ff-merge"
 symlink "$REPO/scripts/context_ff_merge.py" "$AI/scripts/context_ff_merge.py"
 symlink "$REPO/scripts/wt-sweep" "$AI/scripts/wt-sweep"
-symlink "$REPO/scripts/consult-wait" "$AI/scripts/consult-wait"
-symlink "$REPO/scripts/consult_wait.py" "$AI/scripts/consult_wait.py"
 symlink "$REPO/scripts/wt_sweep.py" "$AI/scripts/wt_sweep.py"
-symlink "$REPO/scripts/docker-test-sweep" "$AI/scripts/docker-test-sweep"
-symlink "$REPO/scripts/docker_test_sweep.py" "$AI/scripts/docker_test_sweep.py"
 symlink "$REPO/scripts/save-context" "$AI/scripts/save-context"
 symlink "$REPO/scripts/save_context_orchestrator.py" "$AI/scripts/save_context_orchestrator.py"
 symlink "$REPO/scripts/save_context.py" "$AI/scripts/save_context.py"
-symlink "$REPO/scripts/save-context-audit-rs" "$AI/scripts/save-context-audit-rs"
-symlink "$REPO/scripts/save_context_audit_rs.py" "$AI/scripts/save_context_audit_rs.py"
-symlink "$REPO/scripts/save_context_audit_archive.py" "$AI/scripts/save_context_audit_archive.py"
-symlink "$REPO/scripts/save_context_audit_io.py" "$AI/scripts/save_context_audit_io.py"
-symlink "$REPO/scripts/save_context_recover.py" "$AI/scripts/save_context_recover.py"
-symlink "$REPO/scripts/save-context-timeline" "$AI/scripts/save-context-timeline"
-symlink "$REPO/scripts/save_context_timeline.py" "$AI/scripts/save_context_timeline.py"
-symlink "$REPO/scripts/save-context-recall" "$AI/scripts/save-context-recall"
-symlink "$REPO/scripts/save_context_recall.py" "$AI/scripts/save_context_recall.py"
 symlink "$REPO/scripts/load-context" "$AI/scripts/load-context"
 symlink "$REPO/scripts/load_context.py" "$AI/scripts/load_context.py"
 symlink "$REPO/scripts/verify-ll-contract" "$AI/scripts/verify-ll-contract"
@@ -346,19 +283,8 @@ symlink "$REPO/scripts/ll-turn" "$AI/scripts/ll-turn"
 symlink "$REPO/scripts/ll-compile" "$AI/scripts/ll-compile"
 symlink "$REPO/scripts/ll_contract_file.py" "$AI/scripts/ll_contract_file.py"
 symlink "$REPO/scripts/ll_compiler.py" "$AI/scripts/ll_compiler.py"
-symlink "$REPO/scripts/agent-frictions" "$AI/scripts/agent-frictions"
-symlink "$REPO/scripts/agent_frictions.py" "$AI/scripts/agent_frictions.py"
-symlink "$REPO/scripts/skill-verification" "$AI/scripts/skill-verification"
-symlink "$REPO/scripts/skill_verification.py" "$AI/scripts/skill_verification.py"
-symlink "$REPO/scripts/daily-review-collect" "$AI/scripts/daily-review-collect"
-symlink "$REPO/scripts/daily_review_collect.py" "$AI/scripts/daily_review_collect.py"
-symlink "$REPO/scripts/rule-eval" "$AI/scripts/rule-eval"
-symlink "$REPO/scripts/rule_eval.py" "$AI/scripts/rule_eval.py"
-symlink "$REPO/scripts/claude-session-title" "$AI/scripts/claude-session-title"
-symlink "$REPO/scripts/claude_session_title.py" "$AI/scripts/claude_session_title.py"
 symlink "$REPO/scripts/antigravity-session-title" "$AI/scripts/antigravity-session-title"
 symlink "$REPO/scripts/antigravity_session_title.py" "$AI/scripts/antigravity_session_title.py"
-symlink "$REPO/scripts/amt-git-refresh" "$AI/scripts/amt-git-refresh"
 symlink "$REPO/scripts/sync-mcp-config" "$AI/scripts/sync-mcp-config"
 symlink "$REPO/scripts/sync_mcp_config.py" "$AI/scripts/sync_mcp_config.py"
 symlink "$REPO/scripts/sync-codex-instructions" "$AI/scripts/sync-codex-instructions"
@@ -366,8 +292,22 @@ symlink "$REPO/scripts/sync_codex_instructions.py" "$AI/scripts/sync_codex_instr
 symlink "$REPO/scripts/validate-skill" "$AI/scripts/validate-skill"
 symlink "$REPO/scripts/html-annotate" "$AI/scripts/html-annotate"
 symlink "$REPO/scripts/html_annotator.js" "$AI/scripts/html_annotator.js"
-symlink "$REPO/sync-conventions.sh" "$AI/scripts/sync-conventions.sh"
-symlink "$REPO/skills/coding-conventions/node-test-kit/bin/node-test-kit.mjs" "$AI/scripts/node-test-kit"
+
+if [ -L "$HOME/.local/bin/agent-state" ]; then
+  rm -f "$HOME/.local/bin/agent-state"
+  echo "  removed stale script: $HOME/.local/bin/agent-state"
+fi
+for name in \
+  claude-statusline claude-notify claude-session-title claude_session_title.py \
+  agent-state gitlab-mr gitlab-ci gitlab-project-lint gitlab-inline-comment mr-comments.sh \
+  consult-wait consult_wait.py docker-test-sweep docker_test_sweep.py \
+  save-context-audit-rs save_context_audit_rs.py save_context_audit_archive.py save_context_audit_io.py \
+  save_context_recover.py save-context-timeline save_context_timeline.py save-context-recall save_context_recall.py \
+  agent-frictions agent_frictions.py skill-verification skill_verification.py \
+  daily-review-collect daily_review_collect.py rule-eval rule_eval.py amt-git-refresh \
+  sync-conventions.sh node-test-kit; do
+  cleanup_ai_script_symlink "$name"
+done
 if [ -L "$AI/claude-bypass.sh" ]; then
   rm -f "$AI/claude-bypass.sh"
   echo "  removed stale script: $AI/claude-bypass.sh"

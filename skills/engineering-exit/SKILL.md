@@ -28,22 +28,17 @@ On this machine, use `l3` without looking up or requiring `gitlab.flow`. Deliver
 - release preflight：`references/review-gates.md`
 - MR/PR 模板：`references/mr-template.md`
 - 关联 loop-ledger / final-form 收口：`references/state-closeout.md`
-- 修复了 repo-maintenance finding：`../../../gtd/docs/architecture/repo-maintenance.md`「修复交付收尾」
 
 ## Workflow
 
-1. **核对范围与工作区**：确认 repo root、当前/目标分支（本机统一按 `l3`，无需查 `gitlab.flow`），盘点工作区全部 dirty 与未推送提交；首次 push 或已有 MR 时先 fetch 目标分支检查分叉。
+1. **核对范围与工作区**：确认 repo root、当前/目标分支（本机统一按 `l3`，无需查 `gitlab.flow`），盘点工作区全部 dirty 与未推送提交；首次 push 或已有 PR 时先 fetch 目标分支检查分叉。
 2. **验证与反代理门禁**：
-   - 有发版版本号/发布产物或 `l1`/`l2` 业务服务时，按 [release-version-check.md](../../docs/reference/release-version-check.md) 核对版本遗漏。
+   - 有发版版本号或发布产物时，按 [release-version-check.md](../../docs/reference/release-version-check.md) 核对版本遗漏。
    - 跑完项目必需检查与最窄主路径验收，提供真实运行输出或可观测证据（编译通过或 mock 绿灯不能替代行为验收）。
-   - 若本次 diff 新增或修改了测试文件，顺手按团队 `testing.md` 去掉与实现同构的低价值测试；未改测试直接跳过。
-3. **代码评审（按 flow）**：
-   - `l1`/`l2`：当前会话经 `../review-router/SKILL.md` 自审（`caller=engineering-exit`）；涉及跨模块/高风险且 `agent-state budget --client codex` 返回 `allow` 时，可选按 `references/gpt-review.md` 交 GPT 复审。
-   - `l3`：仅执行用户或项目显式指定的评审。
-   - 评审意见按 `act on` / `consider` / `noted` / `dismissed` 四桶处置，否决项在 `dismissed` 桶附代码或实跑依据。
+   - 若本次 diff 新增或修改了测试文件，顺手去掉与实现同构的低价值测试；未改测试直接跳过。
+3. **代码评审（按需）**：本机 `l3` 仅执行用户或项目显式指定的评审（如 `../review-router/SKILL.md`）；评审意见按 `act on` / `consider` / `noted` / `dismissed` 四桶处置，否决项在 `dismissed` 桶附代码或实跑依据。
 4. **同步文档与状态**：运行 `~/.ai/scripts/check-docs-hygiene <root>`，按其输出的 `triggers`、`pending_plans`、`okf_issues` 与 `broken_links` 确定性执行命中的 `agent-doc-hygiene` / `doc-arch-review` 或 plan 沉淀；行为、契约、runtime 或入口变化同步对应 owner 文档。
-5. **Git 交付与生效读回**：复核 staged diff、分支、授权范围与检查结果后按上述交付边界提交与推送；MR 写后回读 identity 与 CI 状态；若项目声明了重启/部署生效步骤，一并执行并读回 running identity 与健康状态。
-6. **结算 Finding**：scope 对应的 repo-maintenance finding 已提交验证后，按 GTD「修复交付收尾」结算。
+5. **Git 交付与生效读回**：复核 staged diff、分支、授权范围与检查结果后按上述交付边界提交与推送；若项目声明了重启/部署生效步骤，一并执行并读回 running identity 与健康状态。
 
 ## Output
 
