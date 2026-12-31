@@ -114,6 +114,14 @@ class LLGoalObjectiveTest(unittest.TestCase):
             text=True,
         )
 
+    def run_antigravity(self, path: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(SCRIPT), str(path), "--host", "antigravity"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
     def test_claude_host_renders_one_bounded_goal_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "session.ll"
@@ -141,6 +149,34 @@ class LLGoalObjectiveTest(unittest.TestCase):
             self.assertEqual(1, result.returncode)
             self.assertIn("the limit is 500", result.stderr)
             self.assertEqual("", result.stdout)
+
+    def test_antigravity_host_renders_one_goal_line_with_markers_and_no_500_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = Path(tmp) / ("x" * 200)
+            nested.mkdir()
+            ledger = nested / "session.ll"
+            self.init_segmented(ledger)
+            result = self.run_antigravity(ledger)
+            self.assertEqual(0, result.returncode, result.stderr)
+            line = result.stdout.rstrip("\n")
+            self.assertEqual(1, len(line.splitlines()))
+            self.assertTrue(line.startswith("/goal 账本 "))
+            self.assertGreater(len(line.removeprefix("/goal ")), 500)
+            self.assertIn(str(ledger.resolve()), line)
+            for token in [
+                "ll-hot-block",
+                "ll-brief",
+                "compile-reply",
+                "human-decision",
+                "status=completed",
+                "needs_human",
+                "blocked",
+                "hot_rejected",
+                "--host antigravity",
+                "<!-- GOAL_COMPLETE -->",
+                "<!-- GOAL_CANCELLED -->",
+            ]:
+                self.assertIn(token, line)
 
     def test_rejects_needs_human_contract(self):
         data = self.active_goal_contract()

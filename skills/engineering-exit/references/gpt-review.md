@@ -1,6 +1,6 @@
 # GPT Review
 
-`engineering-exit` 第 4 步在 `l1/l2/unknown` flow 下读取本文件，仅适用于 Claude Code 与 Antigravity 会话。Codex 写的代码再交给 GPT 审是同一模型自审，所以 Codex 会话按 `review-router` 执行。
+`engineering-exit` 代码评审步骤在 `l1/l2/unknown` 及个人核心底座仓的非琐碎交付下读取本文件，默认适用于非 Codex 会话（或独立只读复核）。Codex 写的代码再交给同一模型自审时，按 `review-router` 执行。
 
 ## 派发
 
@@ -49,6 +49,6 @@ jq -r --arg head "$(git rev-parse HEAD)" 'select(.status == "recorded" and (.acc
 
 - blocking：先判断性质。若涉及决策性取舍、结构性问题或隐含不变量未满足，不跑满轮次，直接停在 Git exit 之前，向用户报告问题、证据与选项，由用户决定。
 - 其余明确可修的 blocking：修复后重跑相关检查，再派一轮。轮次加 1，`--id` 随新 HEAD 变化。
-- 最多三轮。第三轮仍有 blocking 时，停在 Git exit 之前，向用户报告剩余 blocking 及证据，由用户决定。
+- 默认最多三轮（第三轮仍有 blocking 时停在 Git exit 之前，向用户报告剩余 blocking 及证据，由用户决定）；命中 `tool-routes.md` 预算降级第三级时缩为单轮 `simple` 复核；仅预算见底第四级时跳过并在交付结论中注明未做无头复审。
 - suggestion：记为 follow-up，不阻塞交付。
 - Run 失败、超时或取消时，重派一次。仍失败则停在 Git exit 之前并报告 Run ID，不改为自审。

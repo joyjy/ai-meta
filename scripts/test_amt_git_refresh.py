@@ -4,9 +4,11 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -486,6 +488,416 @@ class AmtGitRefreshTest(unittest.TestCase):
             self.assertEqual(self.mod.apply_review(args), 1)
         self.assertNotEqual(old, new)
         self.assertEqual(git(self.remote, "rev-parse", f"refs/heads/{branch}"), new)
+
+    def write_sma_index(self, sma_root: Path, *, repo: Path, commit: str, arch_commit: str = "") -> Path:
+        sma_root.mkdir(parents=True, exist_ok=True)
+        index_path = sma_root / "identifier-index.json"
+        payload = {
+            "schema": "sma.identifier-index.v1",
+            "routes_source": {"repo": "example-org/arch-hub", "commit": arch_commit} if arch_commit else None,
+            "sources": [
+                {
+                    "service": "demo-service",
+                    "repo": "example-org/demo/demo-service",
+                    "checkout": str(repo),
+                    "ref": "origin/HEAD",
+                    "commit": commit,
+                }
+            ],
+            "coverage": {"scope": ["demo-service"], "scanned": ["demo-service"], "not_scanned": []},
+            "occurrences": [],
+        }
+        index_path.write_text(json.dumps(payload))
+        return index_path
+
+    def test_sma_index_refresh_disabled_by_default(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(self.output.read_text())
+        self.assertEqual(report["state"], "healthy")
+        self.assertEqual(report["sma_index_refresh"], {"enabled": False})
+
+    def test_sma_index_refresh_skips_when_indexed_refs_unchanged(self) -> None:
+        sma_root = self.root / "sma"
+        self.write_sma_index(sma_root, repo=self.clean, commit=self.remote_head)
+        marker = self.root / "ran.txt"
+        script = self.root / "fake-sma-refresh.mjs"
+        script.write_text(f"import fs from 'node:fs'; fs.writeFileSync({str(marker)!r}, 'ran');\n")
+
+        env = {
+            **os.environ,
+            "GTD_SMA_ROOT": str(sma_root),
+            "GTD_ARCH_HUB_ROOT": str(self.root / "missing-arch-hub"),
+            "GTD_SMA_SOURCE_REPO": str(self.root / "missing-sma-source"),
+        }
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        report = json.loads(self.output.read_text())
+        self.assertEqual(report["state"], "healthy")
+        self.assertEqual(report["sma_index_refresh"]["status"], "up_to_date")
+        self.assertEqual(report["sma_index_refresh"]["changed_repos"], [])
+
+    def test_sma_index_refresh_runs_on_origin_head_change(self) -> None:
+        sma_root = self.root / "sma"
+        self.write_sma_index(sma_root, repo=self.clean, commit=self.before)
+        args_file = self.root / "args.json"
+        script = self.root / "fake-sma-refresh.mjs"
+        script.write_text(
+            "import fs from 'node:fs';\n"
+            f"fs.writeFileSync({str(args_file)!r}, JSON.stringify(process.argv.slice(2)));\n"
+            "console.log(JSON.stringify({sma_commit: 'abc1234', manifest_services: 1, out: '/tmp/idx.json'}));\n"
+        )
+
+        env = {
+            **os.environ,
+            "GTD_SMA_ROOT": str(sma_root),
+            "GTD_ARCH_HUB_ROOT": str(self.root / "missing-arch-hub"),
+            "GTD_SMA_SOURCE_REPO": str(self.root / "missing-sma-source"),
+        }
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(args_file.read_text()), ["--no-fetch"])
+        report = json.loads(self.output.read_text())
+        self.assertEqual(report["state"], "healthy")
+        sma = report["sma_index_refresh"]
+        self.assertEqual(sma["status"], "refreshed")
+        self.assertEqual(sma["changed_repos"], ["demo-service"])
+        self.assertEqual(sma["exit_code"], 0)
+        self.assertEqual(sma["result"]["sma_commit"], "abc1234")
+
+    def test_sma_index_refresh_failures_are_isolated(self) -> None:
+        sma_root = self.root / "sma"
+        self.write_sma_index(sma_root, repo=self.clean, commit=self.before)
+        env = {
+            **os.environ,
+            "GTD_SMA_ROOT": str(sma_root),
+            "GTD_ARCH_HUB_ROOT": str(self.root / "missing-arch-hub"),
+            "GTD_SMA_SOURCE_REPO": str(self.root / "missing-sma-source"),
+        }
+
+        failing_script = self.root / "failing-sma-refresh.mjs"
+        failing_script.write_text("console.error('boom'); process.exit(2);\n")
+        res_fail = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(failing_script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_fail.returncode, 0)
+        report_fail = json.loads(self.output.read_text())
+        self.assertEqual(report_fail["state"], "healthy")
+        self.assertEqual(report_fail["sma_index_refresh"]["status"], "failed")
+        self.assertEqual(report_fail["sma_index_refresh"]["exit_code"], 2)
+        self.assertIn("boom", report_fail["sma_index_refresh"]["error"])
+
+        slow_script = self.root / "slow-sma-refresh.mjs"
+        slow_script.write_text("setTimeout(() => {}, 10000);\n")
+        res_timeout = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(slow_script),
+                "--sma-refresh-timeout-seconds",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_timeout.returncode, 0)
+        report_timeout = json.loads(self.output.read_text())
+        self.assertEqual(report_timeout["state"], "healthy")
+        self.assertEqual(report_timeout["sma_index_refresh"]["status"], "timeout")
+
+        res_missing = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(self.root / "does-not-exist.mjs"),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_missing.returncode, 0)
+        report_missing = json.loads(self.output.read_text())
+        self.assertEqual(report_missing["state"], "healthy")
+        self.assertEqual(report_missing["sma_index_refresh"]["status"], "skipped_missing_script")
+
+    def test_sma_tool_upgrade_failed_build_remains_stale_until_success(self) -> None:
+        sma_root = self.root / "sma"
+        self.write_sma_index(sma_root, repo=self.clean, commit=self.remote_head)
+        # Create a fake service-meta-agent repo with origin/master at self.remote_head
+        sma_source = self.root / "service-meta-agent"
+        subprocess.run(["git", "clone", str(self.remote), str(sma_source)], check=True, capture_output=True)
+        git(sma_source, "update-ref", "refs/remotes/origin/master", self.remote_head)
+        # Advance tool/HEAD to the same SHA, simulating sma-index-refresh updating tool before failing
+        tool_dir = sma_root / "tool"
+        subprocess.run(["git", "clone", str(self.remote), str(tool_dir)], check=True, capture_output=True)
+        git(tool_dir, "checkout", "--detach", self.remote_head)
+
+        env = {
+            **os.environ,
+            "GTD_SMA_ROOT": str(sma_root),
+            "GTD_SMA_SOURCE_REPO": str(sma_source),
+            "GTD_ARCH_HUB_ROOT": str(self.root / "missing-arch-hub"),
+        }
+        failing_script = self.root / "fail-after-tool-update.mjs"
+        failing_script.write_text("console.error('index build failed'); process.exit(1);\n")
+
+        res_fail = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(failing_script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_fail.returncode, 0)
+        report_fail = json.loads(self.output.read_text())
+        self.assertEqual(report_fail["sma_index_refresh"]["status"], "failed")
+        self.assertEqual(report_fail["sma_index_refresh"]["changed_repos"], ["service-meta-agent"])
+        self.assertFalse((sma_root / ".last-refresh-meta.json").exists())
+
+        # Subsequent run must still treat service-meta-agent as stale until a build succeeds
+        ok_script = self.root / "ok-sma-refresh.mjs"
+        ok_script.write_text(
+            f"console.log(JSON.stringify({{sma_commit: {self.remote_head!r}, out: '/tmp/idx.json'}}));\n"
+        )
+        res_ok = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(ok_script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_ok.returncode, 0)
+        report_ok = json.loads(self.output.read_text())
+        self.assertEqual(report_ok["sma_index_refresh"]["status"], "refreshed")
+        meta = json.loads((sma_root / ".last-refresh-meta.json").read_text())
+        self.assertEqual(meta["sma_tool_sha"], self.remote_head)
+
+        # Next run after successful build is now up_to_date
+        res_skip = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(ok_script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res_skip.returncode, 0)
+        report_skip = json.loads(self.output.read_text())
+        self.assertEqual(report_skip["sma_index_refresh"]["status"], "up_to_date")
+
+    def test_sma_timeout_kills_descendant_process_group_without_hanging_pipes(self) -> None:
+        sma_root = self.root / "sma"
+        self.write_sma_index(sma_root, repo=self.clean, commit=self.before)
+        child_pid_file = self.root / "child.pid"
+        script = self.root / "spawn-child-sleep.mjs"
+        script.write_text(
+            "import fs from 'node:fs';\n"
+            "import { spawn } from 'node:child_process';\n"
+            "const child = spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);\"], { stdio: 'inherit' });\n"
+            f"fs.writeFileSync({str(child_pid_file)!r}, String(child.pid));\n"
+            "process.on('SIGTERM', () => process.exit(0));\n"
+            "setTimeout(() => {}, 30000);\n"
+        )
+        env = {
+            **os.environ,
+            "GTD_SMA_ROOT": str(sma_root),
+            "GTD_ARCH_HUB_ROOT": str(self.root / "missing-arch-hub"),
+            "GTD_SMA_SOURCE_REPO": str(self.root / "missing-sma-source"),
+        }
+        started = time.monotonic()
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(script),
+                "--sma-refresh-timeout-seconds",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(res.returncode, 0)
+        self.assertLess(elapsed, 10.0)
+        report = json.loads(self.output.read_text())
+        self.assertEqual(report["state"], "healthy")
+        self.assertEqual(report["sma_index_refresh"]["status"], "timeout")
+        child_pid = int(child_pid_file.read_text().strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+    def test_sma_unresolved_ref_reports_check_incomplete(self) -> None:
+        sma_root = self.root / "sma"
+        sma_root.mkdir(parents=True, exist_ok=True)
+        (sma_root / "identifier-index.json").write_text(
+            json.dumps(
+                {
+                    "schema": "sma.identifier-index.v1",
+                    "routes_source": None,
+                    "sources": [
+                        {
+                            "service": "demo-service",
+                            "repo": "example-org/demo/demo-service",
+                            "checkout": str(self.clean),
+                            "ref": "origin/does-not-exist",
+                            "commit": self.remote_head,
+                        }
+                    ],
+                    "coverage": {"scope": ["demo-service"], "scanned": ["demo-service"], "not_scanned": []},
+                    "occurrences": [],
+                }
+            )
+        )
+        script = self.root / "noop.mjs"
+        script.write_text("console.log('{}');\n")
+        env = {
+            **os.environ,
+            "GTD_SMA_ROOT": str(sma_root),
+            "GTD_ARCH_HUB_ROOT": str(self.root / "missing-arch-hub"),
+            "GTD_SMA_SOURCE_REPO": str(self.root / "missing-sma-source"),
+        }
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--root",
+                str(self.clean),
+                "--output",
+                str(self.output),
+                "--force",
+                "--refresh-sma-index",
+                "--sma-refresh-script",
+                str(script),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0)
+        report = json.loads(self.output.read_text())
+        self.assertEqual(report["state"], "healthy")
+        sma = report["sma_index_refresh"]
+        self.assertEqual(sma["status"], "check_incomplete")
+        self.assertEqual(sma["unresolved_refs"], ["demo-service:origin/does-not-exist"])
 
 
 if __name__ == "__main__":

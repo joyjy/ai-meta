@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("save_context.py")
 sys.path.insert(0, str(SCRIPT.parent))
@@ -327,6 +328,371 @@ source_refs: []
             self.assertIn("missing required key", proc.stderr)
             self.assertEqual(original,
                              context_path.read_text(encoding="utf-8"))
+
+    def test_collapses_excess_blank_lines_and_keeps_fenced_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            context = self.valid_context().replace(
+                "---\n\n# amt Context",
+                "---\n" + "\n" * 6 + "# amt Context",
+            ) + ("\n\n\n\n## Mainline\n\n### Doing\n\n- item\n\n\n\n"
+                 "```text\nkeep\n\n\n\nfenced\n```\n")
+
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=context)
+
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            saved = (home / ".ai" / "contexts" / "amt.md").read_text(encoding="utf-8")
+            self.assertIn("---\n\n# amt Context\n\n## Mainline", saved)
+            self.assertIn("- item\n\n```text\nkeep\n\n\n\nfenced\n```", saved)
+
+    def test_rejects_illegal_states_and_nonstandard_h3_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bad_mainline = self.valid_context().replace("state: active", "state: paused")
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=bad_mainline)
+            self.assertEqual(2, proc.returncode)
+            self.assertIn("mainline.state", proc.stderr)
+
+            bad_ws_state = self.valid_context().replace(
+                "workstreams: {}",
+                "workstreams:\n  family: {state: closed, summary: s, doing: [], blocked: [], next_step: null}",
+            )
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=bad_ws_state)
+            self.assertEqual(2, proc.returncode)
+            self.assertIn("workstream 'family' state 'closed'", proc.stderr)
+
+            bad_mainline_h3 = self.valid_context() + "\n## Mainline\n\n### 保留的临时证据\n\n- x\n"
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=bad_mainline_h3)
+            self.assertEqual(2, proc.returncode)
+            self.assertIn("non-standard H3 heading '### 保留的临时证据'", proc.stderr)
+
+            bad_ws_inner_h3 = self.valid_context().replace(
+                "workstreams: {}",
+                "workstreams:\n  network: {state: active, summary: s, doing: [], blocked: [], next_step: null}",
+            ) + "\n## Workstreams\n\n### network\n\n### Goal\n\n- x\n"
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=bad_ws_inner_h3)
+            self.assertEqual(2, proc.returncode)
+            self.assertIn("non-standard H3 heading '### Goal'", proc.stderr)
+
+            bad_payload = """schema: context.workstream.v1
+state: active
+summary: s
+doing: []
+blocked: []
+next_step: null
+details: |
+  ### Active Frogs（活跃大青蛙进度板）
+  - x
+"""
+            with self.assertRaisesRegex(ValueError, "non-standard H3 heading"):
+                save_context.parse_workstream_payload(bad_payload)
+
+    def test_warns_on_workstream_alignment_and_route_hygiene(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            missing_tmp = "/tmp/save-context-hygiene-missing-987654.json"
+            missing_wt = "/Users/example/projects/demo-wt-gone-987654"
+            oversized = "x" * (6 * 1024 + 128)
+            context = self.valid_context().replace(
+                "workstreams: {}",
+                "workstreams:\n  audit: {state: active, summary: s, doing: [], blocked: [], next_step: null}",
+            ) + (
+                "\n## Mainline\n\n### Critical Context\n\n"
+                f"- {oversized}\n"
+                f"- missing `{missing_tmp}` and glob `/tmp/partner-*.json` and `{missing_wt}/README.md`\n"
+                "\n## Workstream: audit\n\n- wrong heading level\n"
+            )
+
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   "--validate-only", input_text=context)
+
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("schema warning: non-standard heading '## Workstream: audit'", proc.stdout)
+            self.assertIn("schema warning: YAML workstream(s) missing from body", proc.stdout)
+            self.assertIn("hygiene warning: route mainline body is", proc.stdout)
+            self.assertIn(missing_tmp, proc.stdout)
+            self.assertIn(missing_wt, proc.stdout)
+            self.assertNotIn("partner-", proc.stdout)
+
+    def test_workstream_save_stays_single_blank_line_and_warns_on_hygiene(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            context_path = home / ".ai" / "contexts" / "amt.md"
+            context_path.parent.mkdir(parents=True)
+            context_path.write_text(self.valid_context(), encoding="utf-8")
+            missing_tmp = "/private/tmp/save-context-ws-missing-987654.log"
+            payload = f"""schema: context.workstream.v1
+state: active
+summary: ws
+doing: []
+blocked: []
+next_step: next
+details: |
+  ### Critical Context
+
+  - `{missing_tmp}`
+"""
+            for _ in range(3):
+                proc = self.run_script(home, "amt:collab", "--context-stdin",
+                                       "--skip-timeline", input_text=payload)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIn("hygiene warning: route amt:collab references missing temp path(s)",
+                              proc.stdout)
+
+            saved = context_path.read_text(encoding="utf-8")
+            self.assertIn("---\n\n# amt Context", saved)
+            self.assertNotIn("---\n\n\n", saved)
+
+    def test_preserves_yaml_block_scalar_and_indented_or_nested_code_blanks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            context = """---
+# context: project=amt; mainline=active; workstreams=0()
+schema: context.v3
+project: amt
+goal: Test context.
+mainline:
+  state: active
+  summary: |
+    alpha
+
+
+
+    beta
+  doing: []
+  blocked: []
+  next_steps: []
+workstreams: {}
+updated: 2026-07-02
+---
+
+
+
+
+
+# amt Context
+
+## Mainline
+
+### Critical Context
+
+- indented fence in list:
+
+    ```python
+    a = 1
+
+
+
+    b = 2
+    ```
+
+- nested fence:
+
+````markdown
+```python
+x = 1
+
+
+
+y = 2
+```
+
+
+
+tail
+````
+
+- indented code block:
+
+    indented_a
+
+
+
+    indented_b
+
+
+
+
+- prose after excess blanks
+"""
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=context)
+
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            saved = (home / ".ai" / "contexts" / "amt.md").read_text(encoding="utf-8")
+            _, frontmatter = save_context.split_context_frontmatter(saved)
+            parsed = save_context.parse_frontmatter(frontmatter)
+            self.assertEqual("alpha\n\n\n\nbeta\n", parsed["mainline"]["summary"])
+            self.assertIn("---\n\n# amt Context", saved)
+            self.assertIn("    a = 1\n\n\n\n    b = 2\n    ```", saved)
+            self.assertIn("x = 1\n\n\n\ny = 2\n```\n\n\n\ntail\n````", saved)
+            self.assertIn("    indented_a\n\n\n\n    indented_b", saved)
+            self.assertIn("    indented_b\n\n- prose after excess blanks", saved)
+
+    def test_atx_heading_normalization_and_indent_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            valid_closing = self.valid_context() + "\n## Mainline ##\n\n  ### Doing ###  \n\n- ok\n"
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   "--validate-only", input_text=valid_closing)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+
+            indented_illegal = self.valid_context() + "\n## Mainline\n\n   ### Illegal\n\n- bad\n"
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=indented_illegal)
+            self.assertEqual(2, proc.returncode)
+            self.assertIn("non-standard H3 heading '### Illegal'", proc.stderr)
+
+            bad_payload = """schema: context.workstream.v1
+state: active
+summary: s
+doing: []
+blocked: []
+next_step: null
+details: |2
+     ### Illegal ###
+  - x
+"""
+            with self.assertRaisesRegex(ValueError, "non-standard H3 heading '### Illegal'"):
+                save_context.parse_workstream_payload(bad_payload)
+
+    def test_missing_pyyaml_fallback_still_rejects_illegal_states(self) -> None:
+        env = os.environ.copy()
+        with tempfile.TemporaryDirectory() as tmp:
+            env["HOME"] = tmp
+            for label, bad_context, expected in (
+                (
+                    "mainline",
+                    self.valid_context().replace("state: active", "state: paused"),
+                    "mainline.state 'paused'",
+                ),
+                (
+                    "workstream",
+                    self.valid_context().replace(
+                        "workstreams: {}",
+                        "workstreams:\n  family:\n    state: closed\n    summary: s",
+                    ),
+                    "workstream 'family' state 'closed'",
+                ),
+                (
+                    "mainline_flow_spoof",
+                    self.valid_context().replace(
+                        "mainline:\n  state: active\n  summary: null\n  doing: []\n  blocked: []\n  next_steps: []",
+                        'mainline: {summary: "x, state: active, y", state: bogus}',
+                    ),
+                    "PyYAML is required to validate flow mapping",
+                ),
+                (
+                    "workstream_flow_spoof",
+                    self.valid_context().replace(
+                        "workstreams: {}",
+                        'workstreams:\n  family: {summary: "x, state: active, y", state: bogus}',
+                    ),
+                    "PyYAML is required to validate flow mapping",
+                ),
+            ):
+                with self.subTest(label=label):
+                    code = (
+                        "import sys; sys.modules['yaml'] = None; "
+                        f"sys.path.insert(0, {str(SCRIPT.parent)!r}); "
+                        "import save_context; "
+                        "sys.argv = ['save_context.py', 'amt', '--context-stdin', '--skip-timeline', '--validate-only']; "
+                        "raise SystemExit(save_context.main())"
+                    )
+                    proc = subprocess.run(
+                        [sys.executable, "-c", code],
+                        input=bad_context,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                        env=env,
+                    )
+                    self.assertEqual(2, proc.returncode)
+                    self.assertIn(expected, proc.stderr)
+
+            valid_block = self.valid_context().replace(
+                "summary: null",
+                "summary: |\n    line1\n\n\n\n    line2",
+            )
+            ok_code = (
+                "import sys; sys.modules['yaml'] = None; "
+                f"sys.path.insert(0, {str(SCRIPT.parent)!r}); "
+                "import save_context; "
+                "sys.argv = ['save_context.py', 'amt', '--context-stdin', '--skip-timeline', '--validate-only']; "
+                "raise SystemExit(save_context.main())"
+            )
+            ok_proc = subprocess.run(
+                [sys.executable, "-c", ok_code],
+                input=valid_block,
+                text=True,
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(0, ok_proc.returncode, ok_proc.stderr)
+
+    def test_fenced_h2_does_not_truncate_hygiene_scan_and_templates_do_not_false_alarm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            missing_after_fence = "/tmp/save-context-after-fence-987654.log"
+            oversized = "y" * (6 * 1024 + 128)
+            context = self.valid_context() + (
+                "\n## Mainline\n\n### Critical Context\n\n"
+                "```markdown\n## sample heading inside fence\n```\n\n"
+                f"- {oversized}\n"
+                f"- real missing `{missing_after_fence}`\n"
+                "- templates `/tmp/rs-review-...`, `/tmp/rs-review-…`, "
+                "`/tmp/rs-review-$RUN.json`, `/tmp/rs-review-${RUN}.json`, "
+                "`/tmp/rs-review-[0-9].json`, `/tmp/partner-*.json`\n"
+            )
+
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   "--validate-only", input_text=context)
+
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("hygiene warning: route mainline body is", proc.stdout)
+            self.assertIn(missing_after_fence, proc.stdout)
+            self.assertNotIn("rs-review", proc.stdout)
+            self.assertNotIn("partner-", proc.stdout)
+
+    def test_hygiene_warns_when_path_lstat_raises_permission_error(self) -> None:
+        blocked_path = "/tmp/save-context-unreadable-987654.json"
+        with mock.patch("os.lstat", side_effect=PermissionError(13, "Permission denied", blocked_path)):
+            warnings = save_context.collect_route_hygiene_warnings(
+                "mainline", f"- inspect `{blocked_path}`\n"
+            )
+        self.assertEqual(1, len(warnings))
+        self.assertIn("could not verify path(s)", warnings[0])
+        self.assertIn(blocked_path, warnings[0])
+        self.assertIn("Permission denied", warnings[0])
+
+    def test_reserved_section_workstream_name_rejected_and_prioritized_in_body_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            colliding = self.valid_context().replace(
+                "workstreams: {}",
+                "workstreams:\n  Doing: {state: active, summary: s, doing: [], blocked: [], next_step: null}",
+            ) + "\n## Workstreams\n\n### Doing\n\n- item\n"
+            proc = self.run_script(home, "amt", "--context-stdin", "--skip-timeline",
+                                   input_text=colliding)
+            self.assertEqual(2, proc.returncode)
+            self.assertIn("reserved section heading", proc.stderr)
+
+            ws_proc = self.run_script(home, "amt:Doing", "--context-stdin", "--skip-timeline",
+                                      input_text="schema: context.workstream.v1\n")
+            self.assertEqual(2, ws_proc.returncode)
+            self.assertIn("reserved section heading", ws_proc.stderr)
+
+        body_warnings = save_context.validate_body_schema(
+            "## Workstreams\n\n### Doing\n\n#### Doing\n\n- item\n",
+            {"Doing": {"state": "active"}},
+        )
+        self.assertEqual([], body_warnings)
 
 
 if __name__ == "__main__":

@@ -138,6 +138,12 @@ class LoadContextTest(unittest.TestCase):
         rs.write_text("#!/bin/sh\necho 'Multiple client session env vars detected' >&2\nexit 1\n",
                       encoding="utf-8")
         failed = self.run_cli("select", "demo", session="s-1")
+        rs.write_text(
+            "#!/bin/sh\n"
+            "printf 'No version is set for command node\\nConsider adding .tool-versions\\nnodejs 18.12.1\\n' >&2\n"
+            "exit 126\n",
+            encoding="utf-8")
+        multiline_failed = self.run_cli("select", "demo", session="s-1")
 
         self.assertEqual({"status": "registered", "address": "claude:s-1"},
                          json.loads(registered.stdout)["session_registration"])
@@ -147,6 +153,11 @@ class LoadContextTest(unittest.TestCase):
         self.assertEqual(0, failed.returncode, failed.stderr)
         self.assertEqual({"status": "failed", "reason": "Multiple client session env vars detected"},
                          json.loads(failed.stdout)["session_registration"])
+        self.assertEqual(0, multiline_failed.returncode, multiline_failed.stderr)
+        self.assertEqual(
+            {"status": "failed",
+             "reason": "No version is set for command node; Consider adding .tool-versions; nodejs 18.12.1"},
+            json.loads(multiline_failed.stdout)["session_registration"])
 
     def test_wrapper_falls_back_when_path_python3_lacks_yaml(self) -> None:
         wrapper = Path(__file__).with_name("load-context")

@@ -113,8 +113,9 @@ def register_session(route: str) -> dict[str, Any]:
     except OSError as exc:
         return {"status": "failed", "reason": f"cannot start rs: {exc.strerror}"}
     if completed.returncode != 0:
-        lines = completed.stderr.strip().splitlines() or [f"rs session note exited {completed.returncode}"]
-        return {"status": "failed", "reason": lines[-1][:200]}
+        lines = [line.strip() for line in completed.stderr.splitlines() if line.strip()]
+        reason = "; ".join(lines) if lines else f"rs session note exited {completed.returncode}"
+        return {"status": "failed", "reason": reason[:200]}
     try:
         result = json.loads(completed.stdout)
         record = result["record"]

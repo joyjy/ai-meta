@@ -36,7 +36,8 @@ class WtSweepTest(unittest.TestCase):
         self.mrs = self.tmp / "mrs.json"
         self.registry = self.tmp / "registry.md"
         self.registry.write_text("")
-        self.env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_MRS=str(self.mrs),
+        self.env = dict(os.environ, CODEX_HOME=str(self.tmp / "codex"),
+                        PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_MRS=str(self.mrs),
                         AI_META_USAGE_DIR=str(self.tmp / "usage"))
         self.main.mkdir(parents=True)
         self.git(self.main, "init", "-q", "-b", "master")
@@ -102,7 +103,17 @@ class WtSweepTest(unittest.TestCase):
         (merged / "node_modules").symlink_to(self.main)
         (merged / "中文.txt").write_text("x")
 
+        config = Path(self.env["CODEX_HOME"]) / "config.toml"
+        config.parent.mkdir()
+        retained = (f'# keep this comment\n[projects]\n"{opened}" = {{ trust_level = "trusted" }}\n'
+                    f'[projects."{merged}-other"]\ntrust_level = "trusted"\n')
+        initial = retained.replace('[projects]\n', f'[projects]\n"{merged}" = {{ trust_level = "trusted" }}\n')
+        config.write_text(initial)
+        preview = self.run_cli("remove", "--dry-run", str(merged))
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(config.read_text(), initial)
         proc = self.run_cli("remove", str(merged), str(opened))
+        self.assertEqual(config.read_text(), retained, proc.stderr)
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn(f"REMOVED {merged}", proc.stdout)
         self.assertIn(f"REFUSED {opened}", proc.stdout)
@@ -110,6 +121,19 @@ class WtSweepTest(unittest.TestCase):
         self.assertTrue(opened.exists())
         self.assertTrue((self.main / "AGENTS.md").exists())
         self.assertEqual(self.git(self.main, "branch", "--list", "merged"), "merged")
+
+    def test_prune_cleans_only_plain_codex_trust(self) -> None:
+        stale = self.worktree("stale", "merged")
+        stale.rename(self.tmp / "moved")
+        config = Path(self.env["CODEX_HOME"]) / "config.toml"
+        config.parent.mkdir()
+        self.env["HOME"] = str(self.tmp)
+        retained = f'[projects."{stale}"]\ntrust_level = "trusted"\nextra = true\n'
+        config.write_text(retained + '[projects."~/projects/app-wt-stale"]\ntrust_level = "trusted"\n')
+        proc = self.run_cli("remove", str(stale))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"PRUNED {stale}", proc.stdout)
+        self.assertEqual(config.read_text(), retained, proc.stderr)
 
     def test_without_mr_only_own_commits_already_in_the_default_branch_count_as_delivered(self) -> None:
         merged = self.worktree("merged", None)

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,11 +24,19 @@ CLI = "save-context"
 COMMANDS = ["save", "orchestrate", "usage"]
 HELP_FLAGS = {"-h", "--help"}
 RunCommand = Callable[[list[str], str | None], subprocess.CompletedProcess[str]]
+RetireRunner = Callable[[list[str], float], subprocess.CompletedProcess[str]]
 ADMISSION_SCHEMA = "save-context.admission.v1"
 ADMISSION_DECISIONS = {"checkpoint_ready", "continue_work"}
 MAX_ADMISSION_BYTES = 16 * 1024
 MAX_ADMISSION_ITEMS = 20
 MAX_ADMISSION_ITEM_LENGTH = 500
+SESSION_ENV_VARS = (
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_SESSION_ID",
+)
+RS_BIN_ENV_VARS = ("SAVE_CONTEXT_RS_BIN", "RS_BIN")
+SESSION_RETIRE_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +74,111 @@ def run_command(
 def compact_detail(completed: subprocess.CompletedProcess[str]) -> str:
     detail = completed.stderr.strip() or completed.stdout.strip()
     return detail[-500:]
+
+
+def default_rs_path() -> Path:
+    return Path.home() / "Documents/me/Projects/rollerskate/scripts/rs"
+
+
+def resolve_rs_command(
+    env: Mapping[str, str],
+    rs_bin: str | Path | None = None,
+) -> tuple[Path, bool]:
+    if rs_bin is not None:
+        return Path(rs_bin).expanduser(), True
+    for name in RS_BIN_ENV_VARS:
+        value = (env.get(name) or "").strip()
+        if value:
+            return Path(value).expanduser(), True
+    return default_rs_path(), False
+
+
+def run_retire_command(
+    command: list[str],
+    timeout: float = SESSION_RETIRE_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            command,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            command,
+            124,
+            "",
+            f"timed out after {timeout:g}s",
+        )
+    except OSError as error:
+        return subprocess.CompletedProcess(
+            command,
+            126,
+            "",
+            f"cannot start {command[0]}: {error}",
+        )
+
+
+def retire_session(
+    *,
+    keep_live: bool = False,
+    dry_run: bool = False,
+    env: Mapping[str, str] | None = None,
+    rs_bin: str | Path | None = None,
+    runner: RetireRunner = run_retire_command,
+    timeout: float = SESSION_RETIRE_TIMEOUT_SECONDS,
+) -> tuple[str, str | None]:
+    """Best-effort Rollerskate session retirement after a successful save."""
+    if dry_run:
+        return "skipped_dry_run", None
+
+    active_env = os.environ if env is None else env
+    present_envs = [
+        name for name in SESSION_ENV_VARS if (active_env.get(name) or "").strip()
+    ]
+    rs_path, configured = resolve_rs_command(active_env, rs_bin)
+    rs_available = True if runner is not run_retire_command else rs_path.exists()
+
+    if keep_live:
+        if len(present_envs) == 1 and rs_available:
+            try:
+                runner([str(rs_path), "session", "status", "--clear"], timeout)
+            except Exception:
+                pass
+        return "kept_live", None
+
+    if not present_envs:
+        return "skipped_no_session_env", None
+    if len(present_envs) > 1:
+        return "skipped_ambiguous_session_env", None
+    if not configured and not rs_available:
+        return "skipped_rs_unavailable", None
+
+    command = [
+        str(rs_path),
+        "session",
+        "report",
+        "--state",
+        "ended",
+        "--event",
+        "save-context",
+    ]
+    try:
+        completed = runner(command, timeout)
+    except Exception as error:
+        warning = f"session_retire failed: {error}"
+        print(f"warning: {warning}", file=sys.stderr)
+        return "failed", warning
+
+    if completed.returncode != 0:
+        detail = compact_detail(completed) or f"exit code {completed.returncode}"
+        warning = f"session_retire failed: {detail}"
+        print(f"warning: {warning}", file=sys.stderr)
+        return "failed", warning
+
+    return "ended", None
 
 
 def parse_admission(content: str) -> dict[str, Any]:
@@ -260,8 +375,14 @@ def orchestrate(
     admission: dict[str, Any],
     commands: Commands = Commands(),
     runner: RunCommand = run_command,
+    *,
+    retire_runner: RetireRunner = run_retire_command,
+    env: Mapping[str, str] | None = None,
+    rs_bin: str | Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     stages: dict[str, Any] = {}
+    dry_run = bool(getattr(args, "dry_run", False) or "--validate-only" in context_args)
+    keep_live = bool(getattr(args, "keep_live", False))
     stages["admission"], admitted = admission_stage(
         admission, args.pause_override
     )
@@ -273,6 +394,7 @@ def orchestrate(
             "schema": "save-context.checkpoint.v1",
             "status": "continue_work",
             "stages": stages,
+            "session_retire": "skipped_not_written",
         }
     stages["recall"] = recall_stage(admission.get("recall"))
     if stages["recall"]["status"] == "failed":
@@ -282,6 +404,7 @@ def orchestrate(
             "schema": "save-context.checkpoint.v1",
             "status": "failed",
             "stages": stages,
+            "session_retire": "skipped_not_written",
         }
     stages["preflight"], preflight_result = context_preflight_stage(
         context_args, input_text, commands, runner
@@ -293,6 +416,18 @@ def orchestrate(
             "schema": "save-context.checkpoint.v1",
             "status": "failed",
             "stages": stages,
+            "session_retire": "skipped_not_written",
+        }
+
+    if dry_run:
+        for name in ("audit", "context"):
+            stages[name] = {"status": "skipped", "reason": "dry_run"}
+        return 0, {
+            "schema": "save-context.checkpoint.v1",
+            "status": "succeeded",
+            "dry_run": True,
+            "stages": stages,
+            "session_retire": "skipped_dry_run",
         }
 
     stages["audit"] = audit_stage(args, commands, runner)
@@ -304,18 +439,30 @@ def orchestrate(
             "schema": "save-context.checkpoint.v1",
             "status": "failed",
             "stages": stages,
+            "session_retire": "skipped_not_written",
         }
 
+    retire_status, retire_warning = retire_session(
+        keep_live=keep_live,
+        dry_run=False,
+        env=env,
+        rs_bin=rs_bin,
+        runner=retire_runner,
+    )
     degraded = any(
         stage["status"] == "failed"
         for name, stage in stages.items()
         if name != "context"
     )
-    return 0, {
+    receipt: dict[str, Any] = {
         "schema": "save-context.checkpoint.v1",
         "status": "degraded" if degraded else "succeeded",
         "stages": stages,
+        "session_retire": retire_status,
     }
+    if retire_warning:
+        receipt["session_retire_warning"] = retire_warning
+    return 0, receipt
 
 
 def orchestration_parser() -> argparse.ArgumentParser:
@@ -335,6 +482,16 @@ def orchestration_parser() -> argparse.ArgumentParser:
     parser.add_argument("--audit-ll")
     parser.add_argument("--admission-file")
     parser.add_argument("--pause-override", action="store_true")
+    parser.add_argument(
+        "--keep-live",
+        action="store_true",
+        help="Keep the current Rollerskate session live instead of reporting ended",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate without writing context/timeline, dispatching audit, or retiring the session",
+    )
     return parser
 
 
@@ -372,10 +529,27 @@ def run_cli() -> int:
     if sys.argv[1:] in (["--help"], ["-h"]) or (args.orchestrate and HELP_FLAGS & set(context_args)):
         return print_orchestrated_help(parser)
     if not args.orchestrate:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT_DIR / "save_context.py"), *sys.argv[1:]],
+        if HELP_FLAGS & set(context_args):
+            return subprocess.run(
+                [sys.executable, str(SCRIPT_DIR / "save_context.py"), *context_args],
+                check=False,
+            ).returncode
+        forwarded = list(context_args)
+        is_dry_run = bool(args.dry_run or "--validate-only" in forwarded)
+        if args.dry_run and "--validate-only" not in forwarded:
+            forwarded.append("--validate-only")
+        returncode = subprocess.run(
+            [sys.executable, str(SCRIPT_DIR / "save_context.py"), *forwarded],
             check=False,
         ).returncode
+        if returncode != 0:
+            return returncode
+        retire_status, _ = retire_session(
+            keep_live=args.keep_live,
+            dry_run=is_dry_run,
+        )
+        print(f"session_retire: {retire_status}")
+        return 0
     if not context_args or context_args[0].startswith("-"):
         parser.error("orchestrated save requires <abbr> before context options")
     if not args.admission_file:

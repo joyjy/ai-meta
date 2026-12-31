@@ -343,6 +343,80 @@ Preserve unrelated details.
             self.assertEqual(original,
                              context_path.read_text(encoding="utf-8"))
 
+    def test_repeated_merge_does_not_accumulate_blank_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            context_dir = root / "contexts"
+            context_dir.mkdir()
+            (context_dir / "amt.md").write_text(
+                """---
+# context: project=amt; mainline=active; workstreams=0()
+schema: context.v3
+project: amt
+mainline: {state: active, doing: [], blocked: [], next_steps: []}
+workstreams: {}
+updated: 2026-07-01
+---
+
+
+
+
+
+# amt Context
+
+
+
+
+## Mainline
+""",
+                encoding="utf-8")
+
+            for goal in ("Goal 1", "Goal 2", "Goal 3"):
+                proc = self.run_script(context_dir, self.write_ff(root, self.ff(goal)))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+
+            saved = (context_dir / "amt.md").read_text(encoding="utf-8")
+            self.assertIn("---\n\n# amt Context\n\n## Mainline\n", saved)
+            self.assertNotIn("\n\n\n", saved)
+
+    def test_render_context_is_strictly_idempotent_and_keeps_indented_fence_blanks(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import context_ff_merge  # noqa: E402
+
+        data = context_ff_merge.minimal_context("amt")
+        data["mainline"]["summary"] = "alpha\n\n\n\nbeta\n"
+        body = (
+            "\n\n\n# amt Context\n\n## Mainline\n\n"
+            "- item\n\n"
+            "    ```python\n"
+            "    a = 1\n\n\n\n"
+            "    b = 2\n"
+            "    ```\n\n\n\n"
+            "tail\n"
+        )
+
+        first = context_ff_merge.render_context(data, body)
+        _, fm, first_body = context_ff_merge.split_context(first)
+        second = context_ff_merge.render_context(yaml.safe_load(fm), first_body)
+
+        self.assertEqual(first, second)
+        self.assertEqual("alpha\n\n\n\nbeta\n", yaml.safe_load(fm)["mainline"]["summary"])
+        self.assertIn("    a = 1\n\n\n\n    b = 2\n    ```", first)
+        self.assertIn("    ```\n\ntail\n", first)
+
+    def test_collapse_blank_lines_preserves_indented_blocks_and_collapses_top_level(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import context_ff_merge  # noqa: E402
+
+        top_level_code = "    - alpha\n\n\n\n    - beta\n"
+        self.assertEqual(top_level_code, context_ff_merge.collapse_blank_lines(top_level_code))
+
+        deep_indented = "- outer\n\n        - alpha\n\n\n\n        - beta\n\n\n\n- next\n"
+        self.assertEqual(
+            "- outer\n\n        - alpha\n\n\n\n        - beta\n\n- next\n",
+            context_ff_merge.collapse_blank_lines(deep_indented),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

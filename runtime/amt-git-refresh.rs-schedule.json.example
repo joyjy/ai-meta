@@ -3,7 +3,7 @@
   "workflows": [
     {
       "schemaVersion": "OwnerExternalWorkflowRegistration@1",
-      "ref": "workflow:amt/git-refresh@2",
+      "ref": "workflow:amt/git-refresh@3",
       "inputSchema": "AmtGitRefreshInput@1",
       "fixedInput": {
         "mode": "branch-cleanup-dry-run"
@@ -27,7 +27,8 @@
           "--branch-cleanup-dry-run",
           "--branch-cleanup-exclude-project-prefix",
           "example-org/3rd/",
-          "--once-per-day"
+          "--once-per-day",
+          "--refresh-sma-index"
         ],
         "cwd": "file:///Users/you/Documents/me/<maintenance-checkout>",
         "environment": {
@@ -43,6 +44,7 @@
       "authority": {
         "filesystemRoots": [
           "file:///Users/you/Documents/me/<maintenance-checkout>",
+          "file:///Users/you/Documents/me/Projects/gtd",
           "file:///Users/you/Documents/projects",
           "file:///Users/you/Documents/reference",
           "file:///Users/you/.ai"

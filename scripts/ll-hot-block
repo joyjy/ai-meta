@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Render the effective eight-line hot block from an LL contract and ledger."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Render the effective eight-line hot block from an LL contract and ledger."""
 
 import argparse
 import subprocess
@@ -27,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(args.ll_file).expanduser().resolve()
     verifier = Path(__file__).with_name("verify-ll-contract")
     verified = subprocess.run(
-        [str(verifier), str(path)], check=False, capture_output=True, text=True)
+        [sys.executable, str(verifier), str(path)], check=False, capture_output=True, text=True)
     if verified.returncode != 0:
         detail = verified.stdout.strip() or verified.stderr.strip()
         return fail(f"contract verification failed: {detail}")

@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -410,6 +411,59 @@ def render(result: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def clean_codex_trust(path: str) -> None:
+    """Only drop plain trusted entries for this exact, now absent worktree."""
+    config = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        if not config.exists() or os.path.lexists(path):
+            return
+        import tomllib
+
+        if config.is_symlink():
+            raise ValueError("配置为软链")
+        original = config.read_bytes()
+        text = original.decode()
+        expected = tomllib.loads(text)
+        projects = expected.get("projects", {})
+        if not isinstance(projects, dict):
+            raise ValueError("projects 格式异常")
+        changed = False
+        for key, value in list(projects.items()):
+            if value != {"trust_level": "trusted"} or os.path.expanduser(key) != path:
+                continue
+            name = re.escape(json.dumps(key, ensure_ascii=False))
+            trust = r'trust_level[ \t]*=[ \t]*"trusted"'
+            # Match the compact form and Codex's generated two-line table.
+            pattern = (rf'^(?:{name}[ \t]*=[ \t]*\{{[ \t]*{trust}[ \t]*\}}|'
+                       rf'\[projects\.{name}\][ \t]*\r?\n[ \t]*{trust})[ \t]*(?:\r?\n|$)')
+            text, count = re.subn(pattern, "", text, flags=re.MULTILINE)
+            if count != 1:
+                raise ValueError("无法唯一定位信任记录")
+            del projects[key]
+            changed = True
+        if not changed:
+            return
+        parsed = tomllib.loads(text)
+        if not projects and "projects" not in parsed:
+            del expected["projects"]
+        if parsed != expected:
+            raise ValueError("变更超出目标信任记录")
+        with tempfile.NamedTemporaryFile(dir=config.parent, delete=False) as tmp:
+            try:
+                tmp.write(text.encode())
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                if config.is_symlink() or config.read_bytes() != original or os.path.lexists(path):
+                    raise ValueError("配置或工作树已变化")
+                os.replace(tmp.name, config)
+            except BaseException:
+                Path(tmp.name).unlink(missing_ok=True)
+                raise
+        print(f"    已清理 Codex 信任记录：{path}")
+    except (ImportError, OSError, ValueError) as exc:
+        print(f"WARN {path}: 未清理 {config} 的信任记录：{exc}", file=sys.stderr)
+
+
 def remove(paths: list[str], roots: list[str], registry: list[str], dry_run: bool) -> int:
     """Re-inspect each exact path and remove it only when its verdict still allows it."""
 
@@ -436,7 +490,11 @@ def remove(paths: list[str], roots: list[str], registry: list[str], dry_run: boo
         try:
             if item["verdict"] == "prunable":
                 git(entry["main"], "worktree", "prune")
+                listed = git(entry["main"], "worktree", "list", "--porcelain", "-z").stdout
+                if f"worktree {path}" in listed.split("\0"):
+                    raise SweepError("git", "worktree 记录仍存在")
                 print(f"PRUNED {path}")
+                clean_codex_trust(path)
                 continue
             # Every target is checked before anything is deleted.
             main = os.path.realpath(entry["main"])
@@ -456,6 +514,7 @@ def remove(paths: list[str], roots: list[str], registry: list[str], dry_run: boo
             failed += 1
             continue
         print(f"REMOVED {path}（branch {item['branch'] or '(detached)'} 保留）")
+        clean_codex_trust(path)
         if item["registrations"]:
             print(f"    残留登记需同步移除：{' '.join(item['registrations'])}")
     return 1 if failed else 0

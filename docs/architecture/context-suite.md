@@ -1,3 +1,11 @@
+---
+type: Architecture
+title: Context 套件
+description: ai-meta 在 Claude Code、Codex、Antigravity 客户端生命周期中注入确定性路由与安全拦截 hook 的架构说明。
+tags: [ai-meta, hooks, route-context]
+timestamp: 2026-12-18T11:30:00+08:00
+---
+
 # Context 套件
 
 `ai-meta / context` 在客户端生命周期中补充确定性的输入事实。它不拥有业务任务、MR 状态或保存上下文的运行台账。

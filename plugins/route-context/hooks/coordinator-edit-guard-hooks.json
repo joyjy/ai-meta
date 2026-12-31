@@ -1,0 +1,51 @@
+{
+  "_note": "Manual registration snippets for coordinator-edit-guard.js. Replace node/script paths if checkout moves. For Codex, append to PreToolUse without shifting earlier hook indices, then re-trust in Codex Desktop.",
+  "antigravity": {
+    "target": "~/.gemini/config/hooks.json",
+    "mergeKey": "coordinator-edit-guard",
+    "entry": {
+      "PreToolUse": [
+        {
+          "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|run_command",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "exec \"/Users/example/.asdf/installs/nodejs/24.12.0/bin/node\" \"/Users/example/Documents/me/<maintenance-checkout>/plugins/route-context/hooks/coordinator-edit-guard.js\" --client antigravity",
+              "timeout": 5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "claude": {
+    "target": "~/.claude/settings.json",
+    "appendTo": "hooks.PreToolUse",
+    "entry": {
+      "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "exec \"/Users/example/.asdf/installs/nodejs/24.12.0/bin/node\" \"/Users/example/Documents/me/<maintenance-checkout>/plugins/route-context/hooks/coordinator-edit-guard.js\" --client claude",
+          "timeout": 5,
+          "statusMessage": "ai-meta: coordinator-edit-guard"
+        }
+      ]
+    }
+  },
+  "codex": {
+    "target": "~/.codex/hooks.json",
+    "appendTo": "hooks.PreToolUse",
+    "entry": {
+      "matcher": "Bash|apply_patch",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "exec \"/Users/example/.asdf/installs/nodejs/24.12.0/bin/node\" \"/Users/example/Documents/me/<maintenance-checkout>/plugins/route-context/hooks/coordinator-edit-guard.js\" --client codex",
+          "timeout": 5,
+          "statusMessage": "ai-meta: coordinator-edit-guard"
+        }
+      ]
+    }
+  }
+}

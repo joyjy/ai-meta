@@ -16,11 +16,11 @@ Write `{"ff": <authorized sparse final-form>}` plus optional `id`, `project_abbr
 
 Existing capability inventory maps into the loop-ledger target. Important done conditions must carry provenance such as existing script, runtime state, runtime integration, domain model, user feedback, fixture, test, or explicitly supported inference. Missing coverage is an acceptance gap.
 
-The compiler always sets the runtime adapter to `codex_goal`. The value also binds a Claude Code `/goal` run, because both hosts need the same goal authorization and amendment guards. For a displayed final-form, preserve its confirmed goal verbatim and bind authorization to that revision. For an explicit loop-ledger invocation with a task, compile sparse final-form fields internally from that exact request plus visible context and bind authorization source `user_request`; do not introduce a second confirmation boundary. The current loop-ledger workflow does not dispatch manual or GTD runtimes.
+The compiler always sets the runtime adapter to `codex_goal`. The value also binds Claude Code `/goal` and Antigravity `/goal` runs, because all three hosts need the same goal authorization and amendment guards. For a displayed final-form, preserve its confirmed goal verbatim and bind authorization to that revision. For an explicit loop-ledger invocation with a task, compile sparse final-form fields internally from that exact request plus visible context and bind authorization source `user_request`; do not introduce a second confirmation boundary. The current loop-ledger workflow does not dispatch manual or GTD runtimes.
 
 Before writing, the compiler binds new runs to `runtime_binding.hot_packet` protocol `ll-turn@2`, normalizes whitespace, removes exact duplicate scope / acceptance items, and preflights the complete eight-line packet against a 1200-character soft target and 1800-character hard limit. The budget includes prefixes and fixed protocol text; fields share one pool rather than receiving independent limits. A normal compile returns the total and per-field contributions with the output path. Use `ll-compile <exact-path> --input <ff.json> --preflight` for the same JSON report without creating the ledger. If the packet remains over the hard limit, revise the largest source contribution or fixed protocol text; never truncate or drop scope and acceptance to make it fit. Existing `ll-turn@1` contracts keep their rendering and have no acceptance gate. Existing `800/1200` contracts remain readable and keep enforcing their embedded legacy budget; contracts without a packet policy remain readable but do not gain a bounded-budget claim.
 
-The compiler initializes and verifies `~/.ai/loop/<session>.ll`; remove the temporary final-form input afterward. Do not create a separate brief, state, trajectory, or evidence file for the run; append those records to the ledger block. Existing legacy sidecars may be read during migration but are not the new write target.
+The compiler initializes and verifies `~/.ai/loop/<session>.ll` (or `<appDataDir>/brain/<conversation-id>/scratch/<slug>.ll` on Antigravity so the ledger file itself stays sandbox-native and persistent across compaction in any workspace; `~/.ai/loop/` remains compatible when writable); remove the temporary final-form input afterward. Do not create a separate brief, state, trajectory, or evidence file for the run; append those records to the ledger block. Existing legacy sidecars may be read during migration but are not the new write target.
 
 ## Appended Events
 
@@ -49,7 +49,7 @@ These rules apply to `ll-turn@2` contracts.
 
 ## Goal Gate
 
-The current loop-ledger adapter dispatches only host goals: a Codex goal or a Claude Code `/goal`. Legacy contracts for other adapters may remain verifier-compatible, but loop-ledger does not dispatch them. Automatic selection follows the main skill’s Admission rules and never substitutes for platform-required explicit goal authorization. A Codex goal requires:
+The current loop-ledger adapter dispatches only host goals: a Codex goal, a Claude Code `/goal`, or an Antigravity `/goal`. Legacy contracts for other adapters may remain verifier-compatible, but loop-ledger does not dispatch them. Automatic selection follows the main skill’s Admission rules and never substitutes for platform-required explicit goal authorization. A Codex goal requires:
 
 - unchanged authorized scope and acceptance, from either the explicit loop-ledger request or confirmed final-form;
 - no blocking question;
@@ -73,6 +73,17 @@ If the bound Codex goal is paused or blocked and the callable goal tools do not 
 - After the user decides at a gate, record the decision with `human-decision`. The user then pastes the same `/goal` line to continue.
 - If no hot block can be produced, ask the user to run `/goal clear`.
 - Whether an active `/goal` survives compaction or `/resume` is unverified. If the continuation stops arriving while the ledger is `active`, give the user the line again.
+
+## Antigravity Goal
+
+`ll-goal-objective <exact-path> --host antigravity` prints one single-line `/goal` command without Claude Code's 500-character truncation limit. Hand it to the user unchanged to start.
+
+- **Ledger path**: default to `<appDataDir>/brain/<conversation-id>/scratch/<slug>.ll` so the ledger file itself is natively readable/writable in the standard sandbox and persists across compaction in any workspace (`~/.ai/loop/` remains compatible when writable). Still pass the exact ledger path to `engineering-exit` and `save-context`.
+- **Cross-workspace script sandbox**: `~/.ai/scripts/ll-*` symlinks resolve to `/Users/example/Documents/me/<maintenance-checkout>/scripts/`. When an Antigravity workspace is outside `Documents/me` (e.g. `Documents/projects`) and the user has not globally whitelisted read access to `ai-meta/scripts`, standard sandbox execution of `~/.ai/scripts/ll-*` can still fail with `Operation not permitted` even though the scratch ledger itself is natively accessible. When blocked, retry **only that single** `ll-*` command with `BypassSandbox: true` in a strictly prefix-matchable shape (no `&&`, `;`, `$(...)`, or wrapper scripts); one "Always allow" or read-only whitelist of `ai-meta/scripts` keeps subsequent `ll-hot-block` / `ll-turn` calls uninterrupted.
+- **Per-turn protocol**: run `ll-hot-block <exact-path>` first (or `ll-brief <exact-path>` after compaction), submit Focus boundaries via `ll-turn compile-reply`, and record user decisions via `ll-turn human-decision`.
+- **Completion marker**: emit `<!-- GOAL_COMPLETE -->` with the verbatim `ll-hot-block` first line only when `ll-hot-block` reports `status=completed` (every Root `done_when` has external evidence).
+- **Gate exit (anti-spin)**: at any gate (`needs_human`, `blocked`, or `hot_rejected`), quote the `ll-hot-block` first line, clearly state what needs the user's decision, append the resume `/goal` line from `ll-goal-objective --host antigravity <exact-path>`, and **must emit `<!-- GOAL_COMPLETE -->`** so Antigravity exits auto-continuation cleanly instead of spinning. After the user decides, record `human-decision` and let the user paste the `/goal` line to resume.
+- **Cancellation marker**: emit `<!-- GOAL_CANCELLED -->` only when the user explicitly cancels the goal.
 
 ## Recovery And Human Gates
 

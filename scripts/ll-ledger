@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Initialize, append to, and inspect a single-file segmented LL ledger."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Initialize, append to, and inspect a single-file segmented LL ledger."""
 
 import argparse
 import json
@@ -36,7 +45,7 @@ def verifier() -> Path:
 
 def verify(path: Path) -> tuple[bool, str]:
     result = subprocess.run(
-        [str(verifier()), str(path)],
+        [sys.executable, str(verifier()), str(path)],
         check=False,
         capture_output=True,
         text=True,

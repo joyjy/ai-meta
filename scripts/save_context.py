@@ -8,6 +8,7 @@ context.workstream.v1 payload and merge only that route into the project file.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import re
 import sys
@@ -17,6 +18,8 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from context_ff_merge import (
+    collapse_blank_lines,
+    iter_markdown_lines,
     load_context,
     load_yaml_module,
     render_context,
@@ -26,6 +29,18 @@ from load_context import temporary_paths
 
 CONTEXT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 ROUTE_INDEX_RE = re.compile(r"^# context: .+$")
+ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?)|[ \t]*)$")
+PATH_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_:/])(/[^\s`\"'()（）【】「」『』，。；：、]+)"
+)
+BLOCK_SCALAR_HEADER_RE = re.compile(r"^[|>](?:[+-]?\d*|\d*[+-]?)$")
+WORKTREE_ROOT_RE = re.compile(
+    r"^((?:/[^/\s]+)*/(?:[^/\s]+-wt-[^/\s]+|(?:\.worktrees|worktrees)/[^/\s]+))"
+)
+HYGIENE_TEMP_ROOTS = ("/private/tmp/", "/tmp/")
+TEMPLATE_PATH_CHARS = "*?$<>[]{}"
+ROUTE_BODY_WARN_BYTES = 6 * 1024
+MAX_WARN_PATHS = 5
 CLEANED_TEMP_PATH = re.compile(
     r"(临时(?:源码|文件|产物|输出|探针))[ \t]*(`/[^\s`]+`)[ \t]*(已(?:清理|删除))"
     r"(?=[。.!！；;，,]|$)"
@@ -49,7 +64,17 @@ REQUIRED_WORKSTREAM_KEYS = {
 }
 # GTD matches source_refs by exact sourceRef equality to assign task ownership.
 OPTIONAL_WORKSTREAM_KEYS = {"source_refs"}
+MAINLINE_STATES = {"idle", "active", "blocked"}
 WORKSTREAM_STATES = {"active", "parked", "blocked", "closure-candidate"}
+STANDARD_ROUTE_SECTIONS = frozenset({
+    "Constraints & Preferences",
+    "Doing",
+    "Blocked",
+    "Key Decisions",
+    "Next Steps",
+    "Critical Context",
+    "Relevant Files",
+})
 
 
 def context_path(spec: str) -> tuple[Path, str]:
@@ -61,6 +86,10 @@ def context_path(spec: str) -> tuple[Path, str]:
         raise ValueError(f"invalid context abbr: {abbr!r}")
     if workstream and not CONTEXT_NAME_RE.match(workstream):
         raise ValueError(f"invalid context workstream: {workstream!r}")
+    if workstream in STANDARD_ROUTE_SECTIONS:
+        raise ValueError(
+            f"context workstream {workstream!r} conflicts with a reserved section heading"
+        )
 
     context_dir = Path.home() / ".ai" / "contexts"
     return context_dir / f"{abbr}.md", workstream
@@ -171,30 +200,118 @@ def split_context_frontmatter(context: str) -> tuple[str, str]:
     return route_index, frontmatter
 
 
+def split_raw_frontmatter_and_body(context: str) -> tuple[str, str]:
+    """Split raw YAML frontmatter (verbatim, including closing ---) from Markdown body."""
+    lines = context.splitlines(keepends=True)
+    delimiter_lines = [
+        index for index, line in enumerate(lines[2:], start=2)
+        if line.strip() == "---"
+    ]
+    if not delimiter_lines:
+        raise ValueError("context must contain YAML frontmatter delimiters")
+    end = delimiter_lines[0]
+    return "".join(lines[:end + 1]), "".join(lines[end + 1:])
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
 def fallback_parse_frontmatter(frontmatter: str) -> dict[str, Any]:
     data: dict[str, Any] = {}
+    section = ""
+    mainline_indent: int | None = None
+    ws_indent: int | None = None
+    current_ws = ""
+    ws_field_indent: dict[str, int] = {}
+    block_scalar_indent: int | None = None
+
     for line_number, line in enumerate(frontmatter.splitlines(), start=1):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
         if "\t" in line:
             raise ValueError(
                 f"context YAML line {line_number} contains a tab")
-        if len(line) - len(line.lstrip(" ")) == 0:
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+
+        if block_scalar_indent is not None:
+            if not stripped or indent > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        if indent == 0:
+            section = ""
+            mainline_indent = None
+            ws_indent = None
+            current_ws = ""
             if ":" not in line:
                 raise ValueError(
                     f"context YAML line {line_number} is not a mapping")
             key, value = line.split(":", 1)
             key = key.strip()
-            if key:
-                value = value.strip()
-                if value == "{}":
-                    data[key] = {}
-                else:
-                    data[key] = value or {}
-        stripped = line.strip()
+            value = value.strip()
+            if not key:
+                continue
+            if value == "{}":
+                data[key] = {}
+            elif value.startswith("{"):
+                raise ValueError(
+                    f"context YAML line {line_number}: PyYAML is required "
+                    f"to validate flow mapping for {key!r}"
+                )
+            elif BLOCK_SCALAR_HEADER_RE.match(value):
+                data[key] = ""
+                block_scalar_indent = 0
+            else:
+                data[key] = _unquote_yaml_scalar(value) if value else {}
+                if not value and key in ("mainline", "workstreams"):
+                    section = key
+            continue
+
         if not (":" in stripped or stripped.startswith("- ")):
             raise ValueError(
                 f"context YAML line {line_number} is not a mapping or list item")
+
+        if stripped.startswith("- "):
+            continue
+
+        key, value = stripped.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if BLOCK_SCALAR_HEADER_RE.match(value):
+            block_scalar_indent = indent
+
+        if section == "mainline":
+            if mainline_indent is None:
+                mainline_indent = indent
+            if indent == mainline_indent and key == "state":
+                mainline_map = data.setdefault("mainline", {})
+                if isinstance(mainline_map, dict):
+                    mainline_map["state"] = _unquote_yaml_scalar(value)
+        elif section == "workstreams":
+            ws_map = data.setdefault("workstreams", {})
+            if not isinstance(ws_map, dict):
+                continue
+            if ws_indent is None or indent <= ws_indent:
+                ws_indent = indent
+                current_ws = _unquote_yaml_scalar(key)
+                if value.startswith("{"):
+                    raise ValueError(
+                        f"context YAML line {line_number}: PyYAML is required "
+                        f"to validate flow mapping for workstream {current_ws!r}"
+                    )
+                ws_map[current_ws] = {}
+            elif current_ws:
+                field_indent = ws_field_indent.setdefault(current_ws, indent)
+                if indent == field_indent and key == "state":
+                    ws_entry = ws_map.get(current_ws)
+                    if isinstance(ws_entry, dict):
+                        ws_entry["state"] = _unquote_yaml_scalar(value)
     return data
 
 
@@ -247,11 +364,283 @@ def parse_frontmatter(frontmatter: str) -> dict[str, Any]:
         raise ValueError("context YAML mainline must be a mapping")
     if not isinstance(parsed.get("workstreams"), dict):
         raise ValueError("context YAML workstreams must be a mapping")
+    mainline_state = parsed["mainline"].get("state")
+    if mainline_state not in MAINLINE_STATES:
+        raise ValueError(
+            f"context YAML mainline.state {mainline_state!r} must be one of: "
+            + ", ".join(sorted(MAINLINE_STATES))
+        )
+    for name, item in parsed["workstreams"].items():
+        if name in STANDARD_ROUTE_SECTIONS:
+            raise ValueError(
+                f"context YAML workstream {name!r} conflicts with a reserved section heading"
+            )
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"context YAML workstream {name!r} must be a mapping"
+            )
+        ws_state = item.get("state")
+        if ws_state not in WORKSTREAM_STATES:
+            raise ValueError(
+                f"context YAML workstream {name!r} state {ws_state!r} must be one of: "
+                + ", ".join(sorted(WORKSTREAM_STATES))
+            )
     return parsed
 
 
+def parse_atx_heading(line: str) -> tuple[str, str] | None:
+    """Parse a CommonMark ATX heading (0-3 leading spaces, optional closing # sequence)."""
+    match = ATX_HEADING_RE.match(line.rstrip("\r\n"))
+    if not match:
+        return None
+    level = match.group(1)
+    content = (match.group(2) or "").strip(" \t")
+    if content:
+        if all(ch == "#" for ch in content):
+            content = ""
+        else:
+            content = re.sub(r"[ \t]+#+$", "", content).strip(" \t")
+    return level, content
+
+
+def iter_unmasked_lines(text: str):
+    """Yield (line_number, line) for lines outside fenced code blocks."""
+    for index, line, in_fence in iter_markdown_lines(text):
+        if not in_fence:
+            yield index + 1, line.rstrip("\r\n")
+
+
+def validate_workstream_details_headings(details: str) -> None:
+    """Reject non-standard H3 headings inside a workstream details payload."""
+    for line_number, line in iter_unmasked_lines(details):
+        heading = parse_atx_heading(line)
+        if heading and heading[0] == "###":
+            title = heading[1]
+            if title not in STANDARD_ROUTE_SECTIONS:
+                raise ValueError(
+                    f"workstream details line {line_number}: non-standard H3 heading "
+                    f"'### {title}'; allowed sections: "
+                    + ", ".join(sorted(STANDARD_ROUTE_SECTIONS))
+                )
+
+
+def validate_body_schema(body: str, workstreams: dict[str, Any]) -> list[str]:
+    """Validate H3 headings (fail-closed) and YAML/body workstream alignment (warnings)."""
+    warnings: list[str] = []
+    declared = set(workstreams)
+    body_workstreams: list[str] = []
+    undeclared_workstreams: list[str] = []
+    nonstandard_workstream_h2: list[str] = []
+    current_h2 = ""
+    current_workstream = ""
+
+    for line_number, line in iter_unmasked_lines(body):
+        heading = parse_atx_heading(line)
+        if not heading:
+            continue
+        level, title = heading
+        if level == "##":
+            current_h2 = title
+            current_workstream = ""
+            if title != "Workstreams" and re.match(
+                r"^Workstream(?::|\s|$)", title, re.IGNORECASE
+            ):
+                nonstandard_workstream_h2.append(title)
+            continue
+        if level != "###":
+            continue
+
+        if current_h2 == "Workstreams":
+            if title in declared and title != current_workstream:
+                current_workstream = title
+                if title not in body_workstreams:
+                    body_workstreams.append(title)
+                continue
+            if title in STANDARD_ROUTE_SECTIONS:
+                continue
+            if title in declared:
+                continue
+            if not CONTEXT_NAME_RE.match(title) or current_workstream:
+                location = (
+                    f"inside workstream {current_workstream!r}"
+                    if current_workstream
+                    else "under '## Workstreams'"
+                )
+                raise ValueError(
+                    f"context body line {line_number}: non-standard H3 heading "
+                    f"'### {title}' {location}; use a declared workstream name or "
+                    "a standard section heading"
+                )
+            if title not in undeclared_workstreams:
+                undeclared_workstreams.append(title)
+        else:
+            if title not in STANDARD_ROUTE_SECTIONS:
+                raise ValueError(
+                    f"context body line {line_number}: non-standard H3 heading "
+                    f"'### {title}'; allowed sections: "
+                    + ", ".join(sorted(STANDARD_ROUTE_SECTIONS))
+                )
+
+    for title in nonstandard_workstream_h2:
+        warnings.append(
+            f"⚠️ schema warning: non-standard heading '## {title}'; "
+            "use '## Workstreams' with '### <name>'"
+        )
+    missing_in_body = sorted(declared.difference(body_workstreams))
+    if missing_in_body:
+        warnings.append(
+            "⚠️ schema warning: YAML workstream(s) missing from body under "
+            "'## Workstreams': " + ", ".join(missing_in_body)
+        )
+    if undeclared_workstreams:
+        warnings.append(
+            "⚠️ schema warning: body workstream heading(s) under '## Workstreams' "
+            "not declared in YAML: " + ", ".join(undeclared_workstreams)
+        )
+    return warnings
+
+
+def extract_route_sections(body: str,
+                           workstream_names: set[str]) -> list[tuple[str, str]]:
+    """Split a context body into (route_label, section_text) pairs, ignoring fenced code blocks."""
+    lines = body.splitlines()
+    headings: list[tuple[int, str, str]] = []
+    for index, line, in_fence in iter_markdown_lines(body):
+        if in_fence:
+            continue
+        parsed = parse_atx_heading(line)
+        if parsed is not None:
+            headings.append((index, parsed[0], parsed[1]))
+
+    routes: list[tuple[str, str]] = []
+    h2_headings = [(i, title) for i, level, title in headings if level == "##"]
+
+    mainline_pos = next(
+        (pos for pos, (_, title) in enumerate(h2_headings) if title == "Mainline"),
+        None,
+    )
+    if mainline_pos is not None:
+        start = h2_headings[mainline_pos][0]
+        end = (h2_headings[mainline_pos + 1][0]
+               if mainline_pos + 1 < len(h2_headings) else len(lines))
+        routes.append(("mainline", "\n".join(lines[start + 1:end]).strip()))
+
+    ws_pos = next(
+        (pos for pos, (_, title) in enumerate(h2_headings) if title == "Workstreams"),
+        None,
+    )
+    if ws_pos is not None:
+        ws_start = h2_headings[ws_pos][0]
+        ws_end = (h2_headings[ws_pos + 1][0]
+                  if ws_pos + 1 < len(h2_headings) else len(lines))
+        markers = [
+            (i, title)
+            for i, level, title in headings
+            if ws_start < i < ws_end and level == "###" and title in workstream_names
+        ]
+        for idx, (start, name) in enumerate(markers):
+            end = markers[idx + 1][0] if idx + 1 < len(markers) else ws_end
+            routes.append((f"workstream:{name}", "\n".join(lines[start + 1:end]).strip()))
+    return routes
+
+
+def _format_os_error(exc: OSError) -> str:
+    if exc.strerror:
+        return exc.strerror
+    if exc.errno:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+    return str(exc)
+
+
+def find_missing_hygiene_paths(
+    markdown: str,
+) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """Return (missing_temp, missing_worktrees, unverified) paths outside fenced blocks."""
+    missing_temp: list[str] = []
+    missing_worktrees: list[str] = []
+    unverified: list[tuple[str, str]] = []
+    seen_temp: set[str] = set()
+    seen_wt: set[str] = set()
+    seen_unverified: set[str] = set()
+
+    for _, line in iter_unmasked_lines(markdown):
+        for match in PATH_TOKEN_RE.finditer(line):
+            token = match.group(1)
+            if "..." in token or "…" in token:
+                continue
+            if any(ch in token for ch in TEMPLATE_PATH_CHARS):
+                continue
+            raw = token.rstrip(".,;:")
+            if not raw:
+                continue
+            if any(raw.startswith(root) and len(raw) > len(root)
+                   for root in HYGIENE_TEMP_ROOTS):
+                if raw in seen_temp:
+                    continue
+                seen_temp.add(raw)
+                try:
+                    os.lstat(raw)
+                except FileNotFoundError:
+                    missing_temp.append(raw)
+                except OSError as exc:
+                    if raw not in seen_unverified:
+                        seen_unverified.add(raw)
+                        unverified.append((raw, _format_os_error(exc)))
+                continue
+            wt_match = WORKTREE_ROOT_RE.match(raw)
+            if wt_match:
+                wt_root = wt_match.group(1)
+                if wt_root in seen_wt:
+                    continue
+                seen_wt.add(wt_root)
+                try:
+                    os.lstat(wt_root)
+                except FileNotFoundError:
+                    missing_worktrees.append(wt_root)
+                except OSError as exc:
+                    if wt_root not in seen_unverified:
+                        seen_unverified.add(wt_root)
+                        unverified.append((wt_root, _format_os_error(exc)))
+
+    return missing_temp, missing_worktrees, unverified
+
+
+def format_path_sample(paths: list[str]) -> str:
+    shown = paths[:MAX_WARN_PATHS]
+    suffix = f" (+{len(paths) - MAX_WARN_PATHS} more)" if len(paths) > MAX_WARN_PATHS else ""
+    return ", ".join(shown) + suffix
+
+
+def collect_route_hygiene_warnings(route_label: str, markdown: str) -> list[str]:
+    warnings: list[str] = []
+    size = len(markdown.encode("utf-8"))
+    if size > ROUTE_BODY_WARN_BYTES:
+        warnings.append(
+            f"⚠️ hygiene warning: route {route_label} body is {size / 1024:.1f} KB "
+            f"(> {ROUTE_BODY_WARN_BYTES // 1024} KB); trim completed history in this checkpoint"
+        )
+    missing_temp, missing_wt, unverified = find_missing_hygiene_paths(markdown)
+    if missing_temp:
+        warnings.append(
+            f"⚠️ hygiene warning: route {route_label} references missing temp path(s): "
+            + format_path_sample(missing_temp)
+        )
+    if missing_wt:
+        warnings.append(
+            f"⚠️ hygiene warning: route {route_label} references missing worktree path(s): "
+            + format_path_sample(missing_wt)
+        )
+    if unverified:
+        formatted = [f"{path} ({reason})" for path, reason in unverified]
+        warnings.append(
+            f"⚠️ hygiene warning: route {route_label} could not verify path(s): "
+            + format_path_sample(formatted)
+        )
+    return warnings
+
+
 def validate_context_structure(parser: argparse.ArgumentParser, context: str,
-                               abbr: str) -> None:
+                               abbr: str) -> tuple[dict[str, Any], list[str]]:
     try:
         route_index, frontmatter = split_context_frontmatter(context)
         parsed = parse_frontmatter(frontmatter)
@@ -267,15 +656,22 @@ def validate_context_structure(parser: argparse.ArgumentParser, context: str,
     if f"project={project}" not in route_index:
         parser.error("context route index project does not match YAML project")
 
+    _, _, body = split_context(context)
+    try:
+        warnings = validate_body_schema(body, parsed["workstreams"])
+    except ValueError as exc:
+        parser.error(str(exc))
+    return parsed, warnings
+
 
 def validate_context_input(parser: argparse.ArgumentParser, context: str,
-                           allow_empty: bool, abbr: str) -> None:
+                           allow_empty: bool,
+                           abbr: str) -> tuple[dict[str, Any] | None, list[str]]:
     if context.strip():
-        validate_context_structure(parser, context, abbr)
-        return
+        return validate_context_structure(parser, context, abbr)
 
     if allow_empty:
-        return
+        return None, []
 
     parser.error(
         "context input is empty; refusing to overwrite context snapshot "
@@ -286,20 +682,13 @@ def omit_cleaned_temp_paths(text: str, *, mainline: bool = False) -> str:
     """Drop confirmed-missing paths in cleanup statements of the saved route."""
     in_route = not mainline
     in_critical_context = False
-    fence = ""
     lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)", line)
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
+    for index, line, in_fence in iter_markdown_lines(text):
+        if in_fence:
             continue
-        if marker:
-            fence = marker[1]
-            continue
-        heading = re.match(r"^(#{1,6})[ \t]+(.+?)\s*$", line)
+        heading = parse_atx_heading(line)
         if heading:
-            level, title = heading.groups()
+            level, title = heading
             if mainline and len(level) <= 2:
                 in_route = level == "##" and title == "Mainline"
             in_critical_context = in_route and title == "Critical Context"
@@ -352,6 +741,7 @@ def parse_workstream_payload(text: str) -> tuple[dict[str, Any], str]:
     details = loaded.get("details")
     if not isinstance(details, str) or not details.strip():
         raise ValueError("workstream details must be non-empty Markdown")
+    validate_workstream_details_headings(details)
 
     route_data = {
         key: loaded[key]
@@ -398,7 +788,8 @@ def merge_workstream_details(body: str, workstream: str, details: str,
     return "\n".join(lines[:start] + replacement + lines[end:]).rstrip() + "\n"
 
 
-def merge_workstream(path: Path, abbr: str, workstream: str, text: str) -> str:
+def merge_workstream(path: Path, abbr: str, workstream: str,
+                     text: str) -> tuple[str, list[str]]:
     route_data, details = parse_workstream_payload(text)
     data, body = load_context(path, abbr)
     workstreams = data["workstreams"]
@@ -409,10 +800,11 @@ def merge_workstream(path: Path, abbr: str, workstream: str, text: str) -> str:
         route_data["source_refs"] = previous["source_refs"]
     workstreams[workstream] = route_data
     data["updated"] = datetime.now().date().isoformat()
-    details = omit_cleaned_temp_paths(details)
+    details = collapse_blank_lines(omit_cleaned_temp_paths(details))
+    warnings = collect_route_hygiene_warnings(f"{abbr}:{workstream}", details)
     body = merge_workstream_details(body, workstream, details,
                                     set(workstreams))
-    return render_context(data, body)
+    return render_context(data, body), warnings
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -518,6 +910,7 @@ def main() -> int:
             parser.error(str(exc))
 
     context: str | None = None
+    warnings: list[str] = []
     if not args.timeline_only and not args.delete_context:
         context = read_context(args)
         assert path is not None
@@ -525,13 +918,28 @@ def main() -> int:
             if args.allow_empty:
                 parser.error("--allow-empty is not valid for a workstream save")
             try:
-                context = merge_workstream(path, args.abbr.split(":", 1)[0],
-                                           workstream, context)
+                context, warnings = merge_workstream(
+                    path, args.abbr.split(":", 1)[0], workstream, context
+                )
             except (OSError, ValueError) as exc:
                 parser.error(str(exc))
         else:
-            validate_context_input(parser, context, args.allow_empty, args.abbr)
-            context = omit_cleaned_temp_paths(context, mainline=True)
+            parsed, schema_warnings = validate_context_input(
+                parser, context, args.allow_empty, args.abbr
+            )
+            warnings.extend(schema_warnings)
+            if parsed is not None:
+                frontmatter_block, raw_body = split_raw_frontmatter_and_body(context)
+                normalized_body = collapse_blank_lines(
+                    omit_cleaned_temp_paths(raw_body, mainline=True)
+                )
+                context = frontmatter_block + normalized_body
+                for route_label, section_text in extract_route_sections(
+                    normalized_body, set(parsed["workstreams"])
+                ):
+                    warnings.extend(
+                        collect_route_hygiene_warnings(route_label, section_text)
+                    )
 
     timeline_now: datetime | None = None
     if not args.skip_timeline and args.timeline.strip():
@@ -554,6 +962,8 @@ def main() -> int:
 
     if args.validate_only:
         print("validation succeeded")
+        for warning in warnings:
+            print(warning)
         return 0
 
     if args.timeline_only:
@@ -581,6 +991,8 @@ def main() -> int:
 
     if args.skip_timeline or not args.timeline.strip():
         print("timeline skipped")
+        for warning in warnings:
+            print(warning)
         return 0
 
     assert timeline_now is not None
@@ -595,6 +1007,8 @@ def main() -> int:
             print(f"timeline already exists {note_path}: - {args.timeline.strip()}")
     except (OSError, ValueError) as exc:
         parser.error(f"{note_path}: {exc}")
+    for warning in warnings:
+        print(warning)
     return 0
 
 

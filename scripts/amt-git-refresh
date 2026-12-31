@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,11 @@ import amt_branch_review as review_docs
 DEFAULT_ROOTS = [Path.home() / "Documents/projects", Path.home() / "Documents/reference"]
 DEFAULT_OUTPUT = Path.home() / ".ai/amt/runtime/git-refresh.json"
 DEFAULT_GTD_COMMAND = Path.home() / ".ai/scripts/gtd"
+DEFAULT_SMA_REFRESH_SCRIPT = Path.home() / "Documents/me/Projects/gtd/scripts/workflows/mr-review/sma-index-refresh.mjs"
+DEFAULT_SMA_ROOT = Path.home() / ".ai/sma"
+DEFAULT_SMA_SOURCE_REPO = Path.home() / "Documents/projects/service-meta-agent"
+DEFAULT_ARCH_HUB_REPO = Path.home() / "Documents/projects/arch-hub"
+DEFAULT_SMA_REFRESH_TIMEOUT_SECONDS = 900
 STATUS_ARGS = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
 # Dependency and IDE caches never hold user repositories; `build` can, so it is still scanned.
 PRUNED_DIRECTORY_NAMES = frozenset({"node_modules", ".idea", ".gradle", "__pycache__", ".venv"})
@@ -77,6 +83,23 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         help="Exclude matching GitLab project path prefixes from branch cleanup.",
+    )
+    parser.add_argument(
+        "--refresh-sma-index",
+        action="store_true",
+        help="Refresh ~/.ai/sma/identifier-index.json when indexed repos changed; failures never fail git-refresh.",
+    )
+    parser.add_argument(
+        "--sma-refresh-script",
+        type=Path,
+        default=DEFAULT_SMA_REFRESH_SCRIPT,
+        help="Path to sma-index-refresh.mjs.",
+    )
+    parser.add_argument(
+        "--sma-refresh-timeout-seconds",
+        type=int,
+        default=DEFAULT_SMA_REFRESH_TIMEOUT_SECONDS,
+        help="Timeout in seconds for SMA identifier index refresh.",
     )
     return parser.parse_args()
 
@@ -957,6 +980,283 @@ def refresh_repository(repo: Path, timeout_seconds: int) -> dict[str, object]:
     }
 
 
+def resolve_git_commit(repo: Path, ref: str, timeout_seconds: int) -> str:
+    if not (repo / ".git").exists():
+        return ""
+    try:
+        result = run_git(
+            repo,
+            ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+            timeout_seconds,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def sma_paths() -> tuple[Path, Path, Path, Path, Path]:
+    sma_root = Path(os.environ.get("GTD_SMA_ROOT", str(DEFAULT_SMA_ROOT))).expanduser().resolve()
+    index_path = Path(
+        os.environ.get("GTD_SMA_INDEX_PATH", str(sma_root / "identifier-index.json"))
+    ).expanduser().resolve()
+    meta_path = index_path.parent / ".last-refresh-meta.json"
+    sma_source_repo = Path(
+        os.environ.get("GTD_SMA_SOURCE_REPO", str(DEFAULT_SMA_SOURCE_REPO))
+    ).expanduser().resolve()
+    arch_hub_repo = Path(
+        os.environ.get("GTD_ARCH_HUB_ROOT", str(DEFAULT_ARCH_HUB_REPO))
+    ).expanduser().resolve()
+    return sma_root, index_path, meta_path, sma_source_repo, arch_hub_repo
+
+
+def detect_sma_index_stale(
+    git_timeout_seconds: int,
+) -> tuple[bool, str, list[str], list[str]]:
+    """Return (stale, reason, changed_repos, unresolved_refs) from current origin refs."""
+    check_timeout = min(max(git_timeout_seconds, 1), 15)
+    _sma_root, index_path, meta_path, sma_source_repo, arch_hub_repo = sma_paths()
+    payload = read_existing(index_path)
+    if not payload or not isinstance(payload.get("sources"), list):
+        return True, "index_missing_or_invalid", [], []
+
+    changed: set[str] = set()
+    unresolved: set[str] = set()
+
+    routes_source = payload.get("routes_source")
+    indexed_arch_commit = (
+        str(routes_source.get("commit") or "") if isinstance(routes_source, dict) else ""
+    )
+    if (arch_hub_repo / ".git").exists():
+        current_arch_commit = resolve_git_commit(arch_hub_repo, "origin/master", check_timeout)
+        if not current_arch_commit:
+            unresolved.add("arch-hub:origin/master")
+        elif current_arch_commit != indexed_arch_commit:
+            changed.add("arch-hub")
+    elif indexed_arch_commit:
+        unresolved.add("arch-hub:checkout_missing")
+
+    if (sma_source_repo / ".git").exists():
+        source_sma_commit = resolve_git_commit(sma_source_repo, "origin/master", check_timeout)
+        if not source_sma_commit:
+            unresolved.add("service-meta-agent:origin/master")
+        else:
+            meta = read_existing(meta_path) or {}
+            last_success_sma_sha = str(meta.get("sma_tool_sha") or "")
+            if last_success_sma_sha != source_sma_commit:
+                changed.add("service-meta-agent")
+    elif meta_path.exists():
+        unresolved.add("service-meta-agent:checkout_missing")
+
+    for source in payload.get("sources", []):
+        if not isinstance(source, dict):
+            continue
+        service = str(source.get("service") or "")
+        checkout_raw = str(source.get("checkout") or "")
+        indexed_commit = str(source.get("commit") or "")
+        ref = str(source.get("ref") or "origin/HEAD")
+        if not service or not checkout_raw or not indexed_commit:
+            continue
+        checkout = Path(checkout_raw)
+        if not (checkout / ".git").exists():
+            unresolved.add(f"{service}:checkout_missing")
+            continue
+        current_commit = resolve_git_commit(checkout, ref, check_timeout)
+        if not current_commit:
+            unresolved.add(f"{service}:{ref}")
+        elif current_commit != indexed_commit:
+            changed.add(service)
+
+    coverage = payload.get("coverage")
+    not_scanned = coverage.get("not_scanned") if isinstance(coverage, dict) else []
+    if isinstance(not_scanned, list):
+        for item in not_scanned:
+            if not isinstance(item, dict) or item.get("reason") != "checkout-missing":
+                continue
+            service = str(item.get("service") or "")
+            detail = str(item.get("detail") or "")
+            if service and detail and (Path(detail) / ".git").exists():
+                changed.add(service)
+
+    if changed:
+        return True, "refs_changed", sorted(changed), sorted(unresolved)
+    if unresolved:
+        return False, "check_incomplete", [], sorted(unresolved)
+    return False, "up_to_date", [], []
+
+
+def terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    """Terminate an entire process group started with start_new_session=True."""
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + 2.0
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            break
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def run_sma_index_refresh(
+    *,
+    script: Path,
+    timeout_seconds: int,
+    git_timeout_seconds: int,
+) -> dict[str, object]:
+    """Run sma-index-refresh.mjs --no-fetch with full fault isolation."""
+    started = time.monotonic()
+    base: dict[str, object] = {"enabled": True, "script": str(script)}
+    reason = ""
+    changed_repos: list[str] = []
+    unresolved_refs: list[str] = []
+    try:
+        if not script.is_file():
+            error = f"SMA refresh script not found: {script}"
+            print(f"amt git refresh warning: {error}", file=sys.stderr)
+            return base | {
+                "status": "skipped_missing_script",
+                "duration_seconds": round(time.monotonic() - started, 2),
+                "error": error,
+            }
+
+        stale, reason, changed_repos, unresolved_refs = detect_sma_index_stale(git_timeout_seconds)
+        if not stale:
+            status = "check_incomplete" if unresolved_refs else "up_to_date"
+            payload: dict[str, object] = base | {
+                "status": status,
+                "reason": reason,
+                "changed_repos": [],
+                "duration_seconds": round(time.monotonic() - started, 2),
+            }
+            if unresolved_refs:
+                payload["unresolved_refs"] = unresolved_refs
+            return payload
+
+        node_command = os.environ.get("AMT_GTD_NODE") or "node"
+        proc = subprocess.Popen(
+            [node_command, str(script), "--no-fetch"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            terminate_process_group(proc)
+            duration = round(time.monotonic() - started, 2)
+            message = f"SMA index refresh timed out after {timeout_seconds} seconds"
+            print(f"amt git refresh warning: {message}", file=sys.stderr)
+            result_payload: dict[str, object] = base | {
+                "status": "timeout",
+                "reason": reason,
+                "changed_repos": changed_repos,
+                "duration_seconds": duration,
+                "error": message,
+            }
+            if unresolved_refs:
+                result_payload["unresolved_refs"] = unresolved_refs
+            return result_payload
+
+        duration = round(time.monotonic() - started, 2)
+        if proc.returncode != 0:
+            error = (stderr or stdout or f"exit {proc.returncode}").strip()[:2000]
+            print(
+                f"amt git refresh warning: SMA index refresh failed (exit {proc.returncode}): {error}",
+                file=sys.stderr,
+            )
+            result_payload = base | {
+                "status": "failed",
+                "reason": reason,
+                "changed_repos": changed_repos,
+                "exit_code": proc.returncode,
+                "duration_seconds": duration,
+                "error": error,
+            }
+            if unresolved_refs:
+                result_payload["unresolved_refs"] = unresolved_refs
+            return result_payload
+
+        summary: dict[str, object] | None = None
+        sma_tool_sha = ""
+        try:
+            parsed = json.loads(stdout or "null")
+            if isinstance(parsed, dict):
+                summary = {
+                    k: parsed.get(k)
+                    for k in ("sma_commit", "arch_hub_commit", "manifest_services", "out", "summary")
+                    if k in parsed
+                }
+                sma_tool_sha = str(parsed.get("sma_commit") or "")
+        except json.JSONDecodeError:
+            summary = None
+
+        sma_root, index_path, meta_path, _sma_source_repo, _arch_hub_repo = sma_paths()
+        if not sma_tool_sha:
+            sma_tool_sha = resolve_git_commit(
+                sma_root / "tool", "HEAD", min(max(git_timeout_seconds, 1), 15)
+            )
+        if sma_tool_sha:
+            atomic_write_json(
+                meta_path,
+                {
+                    "sma_tool_sha": sma_tool_sha,
+                    "index_path": str(index_path),
+                    "refreshed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                },
+            )
+
+        result_payload = base | {
+            "status": "refreshed",
+            "reason": reason,
+            "changed_repos": changed_repos,
+            "exit_code": 0,
+            "duration_seconds": duration,
+            "result": summary,
+        }
+        if unresolved_refs:
+            result_payload["unresolved_refs"] = unresolved_refs
+        return result_payload
+    except Exception as error:
+        duration = round(time.monotonic() - started, 2)
+        message = str(error)[:2000]
+        print(f"amt git refresh warning: SMA index refresh error: {message}", file=sys.stderr)
+        result_payload = base | {
+            "status": "failed",
+            "duration_seconds": duration,
+            "error": message,
+        }
+        if reason:
+            result_payload["reason"] = reason
+        if changed_repos:
+            result_payload["changed_repos"] = changed_repos
+        if unresolved_refs:
+            result_payload["unresolved_refs"] = unresolved_refs
+        return result_payload
+
+
 def superproject(repo: Path, timeout_seconds: int) -> str | None:
     result = run_git(repo, ["rev-parse", "--show-superproject-working-tree"], timeout_seconds)
     if result.returncode != 0:
@@ -1075,6 +1375,14 @@ def main() -> int:
 
         results = refresh_repositories(repositories, args.timeout_seconds)
 
+        sma_index_refresh: dict[str, object] = {"enabled": False}
+        if args.refresh_sma_index:
+            sma_index_refresh = run_sma_index_refresh(
+                script=args.sma_refresh_script.expanduser().resolve(),
+                timeout_seconds=args.sma_refresh_timeout_seconds,
+                git_timeout_seconds=args.timeout_seconds,
+            )
+
         branch_cleanup: dict[str, object] = {"enabled": False}
         if args.cleanup_merged_branches:
             branch_cleanup = cleanup_merged_branches(
@@ -1157,6 +1465,7 @@ def main() -> int:
             "ignored_submodules": ignored_submodules,
             "ignored_worktrees": ignored_worktrees,
             "repositories": results,
+            "sma_index_refresh": sma_index_refresh,
             "branch_cleanup": branch_cleanup,
             "review": review,
         }

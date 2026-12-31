@@ -15,14 +15,18 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 RESERVED_OKF = {"index.md", "log.md"}
+SKIP_PLAN_NAMES = {"index.md", "readme.md"}
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)\)")
 AGENT_DOC_RE = re.compile(r"(^|/)(AGENTS|CLAUDE)\.md$|^instructions(\.[a-z]+)?\.md$|^rules/|^skills/|^commands/")
+BRANCH_PREFIX_RE = re.compile(r"^(?:feat|feature|fix|bugfix|chore|docs|refactor|perf|test|ci)[/-]+", re.IGNORECASE)
+STALE_PLAN_DAYS = 7.0
 
 
 def check_frontmatter_type(path: Path) -> str | None:
@@ -96,21 +100,152 @@ def git_changed_files(root: Path) -> list[str]:
     return files
 
 
+def git_tracked_plans(root: Path) -> set[str]:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "--", "docs/plan"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def git_branch_context(root: Path) -> tuple[str, set[str]]:
+    branch = ""
+    branch_files: set[str] = set()
+    try:
+        branch = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        branch = ""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(root), "diff", "--name-only", "origin/HEAD..HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        branch_files = {line.strip() for line in out.splitlines() if line.strip()}
+    except (OSError, subprocess.SubprocessError):
+        branch_files = set()
+    return branch, branch_files
+
+
+def is_future_plan(path: Path, rel_to_plan: Path) -> bool:
+    parts = [part.lower() for part in rel_to_plan.parts]
+    if "future" in parts[:-1] or parts[-1].startswith("future-"):
+        return True
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    if not (text.startswith("---\n") or text.startswith("---\r\n")):
+        return False
+    lines = text.splitlines()
+    end_idx = next((i for i in range(1, min(len(lines), 40)) if lines[i].strip() == "---"), None)
+    if end_idx is None:
+        return False
+    fm = "\n".join(lines[1:end_idx])
+    return bool(re.search(r"^\s*(?:status|kind)\s*:\s*[\"']?future[\"']?\s*$", fm, re.MULTILINE | re.IGNORECASE))
+
+
+def branch_matches_plan(branch: str, stem: str) -> bool:
+    if not branch or branch in {"HEAD", "main", "master"}:
+        return False
+    branch_slug = BRANCH_PREFIX_RE.sub("", branch).replace("/", "-").replace("_", "-").strip("-").lower()
+    stem_slug = stem.replace("_", "-").strip("-").lower()
+    if len(branch_slug) < 4 or len(stem_slug) < 4:
+        return False
+    return branch_slug == stem_slug or branch_slug in stem_slug or stem_slug in branch_slug
+
+
+def find_orphan_review_notes() -> list[dict]:
+    store_override = os.environ.get("DOC_REVIEW_STORE", "").strip()
+    store_path = Path(store_override).expanduser() if store_override else (Path.home() / ".ai" / "reviews" / "notes.json")
+    try:
+        data = json.loads(store_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return []
+    orphans: list[dict] = []
+    for file_path, entry in sorted(files.items()):
+        if not isinstance(file_path, str) or not file_path:
+            continue
+        if not Path(file_path).exists():
+            notes = entry.get("notes") if isinstance(entry, dict) else []
+            orphans.append({"path": file_path, "notes": len(notes) if isinstance(notes, list) else 0})
+    return orphans
+
+
 def inspect(root: Path) -> dict:
     now = datetime.now(timezone.utc).timestamp()
+    changed = git_changed_files(root)
+    changed_set = set(changed)
+    tracked_plans = git_tracked_plans(root)
+    branch, branch_files = git_branch_context(root)
+
     plans: list[dict] = []
+    matched_plans: list[dict] = []
+    future_plans_total = 0
     plan_dir = root / "docs" / "plan"
     if plan_dir.is_dir():
         for p in sorted(plan_dir.iterdir()):
-            if p.name.startswith(".") or p.name.lower() == "readme.md":
+            if p.name.startswith("."):
                 continue
             if p.is_file() and p.suffix == ".md":
+                if p.name.lower() in SKIP_PLAN_NAMES:
+                    continue
+                if is_future_plan(p, Path(p.name)):
+                    future_plans_total += 1
+                    continue
+                rel = p.relative_to(root).as_posix()
                 age_days = round(max(0.0, (now - p.stat().st_mtime) / 86400.0), 1)
-                plans.append({"path": str(p.relative_to(root)), "age_days": age_days})
+                item = {"path": rel, "age_days": age_days, "tracked": rel in tracked_plans}
+                plans.append(item)
+                if rel in changed_set or rel in branch_files or branch_matches_plan(branch, p.stem):
+                    matched_plans.append(item)
             elif p.is_dir():
+                if p.name.lower() == "future":
+                    future_plans_total += sum(1 for child in p.rglob("*.md") if not child.name.startswith("."))
+                    continue
+                if p.name.lower() == "dispatch":
+                    for child in sorted(p.glob("*.md")):
+                        if child.name.startswith(".") or child.name.lower() in SKIP_PLAN_NAMES:
+                            continue
+                        if is_future_plan(child, Path("dispatch") / child.name):
+                            future_plans_total += 1
+                            continue
+                        rel = child.relative_to(root).as_posix()
+                        age_days = round(max(0.0, (now - child.stat().st_mtime) / 86400.0), 1)
+                        item = {"path": rel, "age_days": age_days, "tracked": rel in tracked_plans}
+                        plans.append(item)
+                        if rel in changed_set or rel in branch_files or branch_matches_plan(branch, child.stem):
+                            matched_plans.append(item)
+                    continue
+                rel_dir = p.relative_to(root).as_posix() + "/"
                 age_days = round(max(0.0, (now - p.stat().st_mtime) / 86400.0), 1)
-                plans.append({"path": str(p.relative_to(root)) + "/", "age_days": age_days})
+                tracked = any(tp.startswith(rel_dir) for tp in tracked_plans)
+                item = {"path": rel_dir, "age_days": age_days, "tracked": tracked}
+                plans.append(item)
+                if any(f.startswith(rel_dir) for f in changed_set) or any(f.startswith(rel_dir) for f in branch_files) or branch_matches_plan(branch, p.name):
+                    matched_plans.append(item)
+
     plans.sort(key=lambda item: item["age_days"])
+    matched_paths = {item["path"] for item in matched_plans}
+    stale_plans = sorted(
+        [item for item in plans if item["path"] not in matched_paths and item["age_days"] >= STALE_PLAN_DAYS],
+        key=lambda item: item["age_days"],
+        reverse=True,
+    )[:20]
     pending_plans_total = len(plans)
     plans = plans[:20]
 
@@ -128,18 +263,25 @@ def inspect(root: Path) -> dict:
                     okf_issues.append({"path": rel, "issue": err})
             broken_links.extend(check_relative_links(p, arch_dir))
 
-    changed = git_changed_files(root)
+    orphan_review_notes = find_orphan_review_notes()
+
     triggers: list[str] = []
     if any(AGENT_DOC_RE.search(f) for f in changed):
         triggers.append("agent-doc-hygiene")
-    if plans or any(f.startswith("docs/architecture/") or f.startswith("docs/plan/") for f in changed):
+    if matched_plans or pending_plans_total > 0 or any(
+        f.startswith("docs/architecture/") or f.startswith("docs/plan/") for f in changed
+    ):
         triggers.append("doc-arch-review")
 
     return {
         "schema": "ai-meta.docs-hygiene.v1",
         "root": str(root),
+        "matched_plans": matched_plans,
+        "stale_plans": stale_plans,
         "pending_plans_total": pending_plans_total,
+        "future_plans_total": future_plans_total,
         "pending_plans": plans,
+        "orphan_review_notes": orphan_review_notes,
         "okf_issues": okf_issues,
         "broken_links": broken_links,
         "triggers": triggers,

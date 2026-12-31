@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Render the effective hot block or a compatibility brief for legacy JSON."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Render the effective hot block or a compatibility brief for legacy JSON."""
 
 import subprocess
 import sys
@@ -66,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
 
     verifier = Path(__file__).with_name("verify-ll-contract")
     verification = subprocess.run(
-        [str(verifier), str(contract_path)],
+        [sys.executable, str(verifier), str(contract_path)],
         check=False,
         capture_output=True,
         text=True,

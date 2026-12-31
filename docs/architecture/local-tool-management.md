@@ -1,10 +1,18 @@
+---
+type: Reference
+title: 个人本机工具管理
+description: 持续维护的个人 CLI、hook 与宿主内工具的归属划分、安装发布与运行装配约定。
+tags: [ai-meta, local-tools, ownership]
+timestamp: 2026-12-18T11:30:00+08:00
+---
+
 # 个人本机工具管理
 
 本约定用于持续维护的个人 CLI、hook 和宿主内工具。一次性排障脚本沿用临时产物规则。工程、项目和运行契约继续使用各自的已有规范。
 
 ## 归属与登记
 
-先按职责选择 owner。跨 AI 客户端的共享规则、skill 与发布入口归 ai-meta。agent 运行环境的观察与控制（会话 hook 与本机广播、网络控制、桌面看板、Hammerspoon 配置）归 agent-pulse。其他领域的工具归对应项目。代码行数和仓库数量不决定归属。
+先按职责选择 owner。跨 AI 客户端的共享规则、skill、发布入口与 `agent-state` 会话旁路广播归 ai-meta。网络控制、桌面看板与 Hammerspoon 外设响应归 agent-pulse。其他领域的工具归对应项目。代码行数和仓库数量不决定归属。
 
 小工具优先留在已有 owner 内。有独立职责或维护节奏时，再使用独立仓库。独立仓库可以共用上层 context，无需另建任务体系。
 

@@ -21,7 +21,8 @@
 
 ## 验证
 
-- 单元测试：`go test -v ./...`
+- 单元测试：`go test -v ./...`、`python3 -m unittest test_agent_state.py`
+- Codex hook 槽位漂移巡检：`~/.local/bin/agent-state doctor`（核对 `~/.codex/hooks.json` 与 `~/.codex/config.toml` `[hooks.state]`；`install --write` 仅原地替换自有 hook，不修改非自有 hook 的任何字段或下标，写入 `~/.codex/hooks.json` 后会提示在 Codex Desktop 重新信任）
 - 实时观察：`~/.local/bin/agent-state watch --seconds 10`
 - 快照回读：`~/.local/bin/agent-state snapshot`
 - 运行健康：`~/.ai/scripts/gtd runtime check agent-state-daemon`

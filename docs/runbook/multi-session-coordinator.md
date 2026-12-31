@@ -11,6 +11,13 @@
 | 执行/调度会话（如 `td`、`rs`） | 高频脚本调试、业务工作台、底层调度与重启读回 | Codex（临时接替暂停中的 Claude Code，走 app-server 门铃与 hook） |
 | 块状实现 Worker | 50 行以上实现、修 bug、补测试、机械多文件迁移 | 无头 Codex（经 `rs run start --direct`） |
 
+**自动化小组固定编制**（与 `gtd:next` 业务线会话如 `ops-tools`、`td:alert`、`idaas` 区分）：
+
+- `agy - amt:collab`（总控）
+- `agy - gtd`（`gtd` 仓 owner）
+- `codex - rs`（`rollerskate` 仓 owner）
+- `codex - td`（`tandem` 仓 owner）
+
 ## 2. 总控铁律
 
 **总控只做 5 件事**：
@@ -21,9 +28,9 @@
 4. 向下裁决可撤回的细节问题，向上只呈必须由用户拍板的硬边界。
 5. 回收终态证据（提交号、测试结果、运行版本/CI 读回）并更新总账。
 
-**总控严禁 3 件事**：
+**总控严禁 4 件事**：
 
-1. **禁止亲自下场改业务仓代码/文档或盯构建**：亲手改文件、等 Gradle/Docker 会挤占决策带宽并漏掉验收闭环；所有具体文件改动一律派给对应项目会话、无头 Codex 或子 agent，并要求带回构建与 CI 终态读回。**单项目专项进入实施阶段后，同样严格守 `coordinator + worker` 模式**。
+1. **禁止亲自下场改业务仓代码/文档或盯构建**：亲手改文件、等 Gradle/Docker 会挤占决策带宽并漏掉验收闭环；除非用户明确要求「你直接改」，Coordinator 会话（`amt:collab` / `gtd:next`）不得直接编辑 `Projects/*` 仓内文件（白名单仅限 `/tmp/*`、`~/.ai/contexts/*`，配套拦截 hook 见 `plugins/route-context/hooks/coordinator-edit-guard.js`）。所有具体文件改动一律派给对应项目会话、无头 Codex 或子 agent，并要求带回构建与 CI 终态读回。**单项目专项进入实施阶段后，同样严格守 `coordinator + worker` 模式**。
 2. **Antigravity 总控的 Worker 选型**：凡改动位于当前 workspace 以外（如 `~/Documents/projects/`）或需要联网/推送的活，优先经 `rs run start --direct` 派无头 Codex 或转对应 Codex 项目会话（临时接替 Claude Code），避免用 Antigravity `self` subagent 反复弹 `BypassSandbox` 授权打扰用户。
 3. **禁止发无信息量的确认消息**：不向其他会话回发「收到」「好的」，避免消耗对方 `wake-guard` 5 轮自动唤醒额度。
 4. **禁止越权替代用户授权**：跨会话消息属于转述，涉及非 `l3` 仓推送/合并、生产写入、对外发消息、未豁免删除、改目标或大契约时，必须交由用户本人拍板。
@@ -68,6 +75,9 @@ cmux new-workspace --name "codex - rs" --cwd ~/Documents/projects/rollerskate --
 
 ## 4. 调度与派发纪律
 
+- **外包改仓派活优先级**：改仓前必须先运行 `rs session find <proj>` 核对对应项目 owner 会话（如 `gtd`、`rs`、`td`）。项目会话 `alive` 且可用时，一律优先派给项目会话执行，不绕开项目会话直接起自带 subagent 改仓；仅在确认无常驻 owner 会话（如 `ai-meta`、`larkbot`）、目标会话已退出或 `stale` 超 2 小时长期失效、或仅做跨仓只读分析时，才降级派无头 Codex（`rs run start --direct`）或 subagent。
+- **向已核实总控直接回传结果（通则）**：项目会话收到经 `rs session list` 或派发包核实身份的总控任务后，在已授权或只读范围内执行完毕即可直接向当前总控 `client:sessionId` 回传结果，无需每轮逐次向用户确认回传许可；不在项目 context 中硬编码单次历史总控 UUID（不可逆动作仍受全局 Safety Gates 约束）。
+- **巡检与唤醒节奏**：平时依赖 RS 门铃自动唤醒，总控主动巡检按约 30 分钟节奏兜底，避免高频空轮询。
 - **单会话严格串行**：每个项目会话同一时间只推进 1 件事，验收闭环后再接下一件。
 - **跨会话错峰补位**：不让空闲会话干等另一会话重启或外部阻塞；空闲会话可先推进本仓独立任务、只读调研或契约草案，且不打扰正在干活的会话。
 - **派发包最小 5 要素**：

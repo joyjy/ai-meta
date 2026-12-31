@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Compile one authorized Final Form payload into a new segmented LL file."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Compile one authorized Final Form payload into a new segmented LL file."""
 
 import argparse
 import json
@@ -63,8 +72,8 @@ def main() -> int:
             json.dump(contract, handle, ensure_ascii=False, indent=2)
             source = Path(handle.name)
         try:
-            run_checked([str(VERIFIER), str(source)])
-            run_checked([str(LEDGER), "init", str(source), str(output)])
+            run_checked([sys.executable, str(VERIFIER), str(source)])
+            run_checked([sys.executable, str(LEDGER), "init", str(source), str(output)])
         finally:
             source.unlink(missing_ok=True)
         print(json.dumps({

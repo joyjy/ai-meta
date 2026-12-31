@@ -70,6 +70,18 @@ function detectGitlabFlow(repoRoot) {
       });
       const parsed = JSON.parse(out);
       const first = Array.isArray(parsed.projects) ? parsed.projects[0] : null;
+      // GTD local-source results use entry. Bind only the exact repo in the frontmatter.
+      if (first && first.entry && !first.index && !first.root) {
+        const header = fs.readFileSync(first.entry, 'utf8').split(/^---\s*$/m)[1];
+        if (!header) return 'unknown';
+        const entries = header.split(/^  - path:\s*/m).slice(1).filter(block => {
+          const dir = block.split('\n', 1)[0].trim().replace(/^~\//, os.homedir() + '/');
+          return dir === repoRoot;
+        });
+        if (entries.length !== 1) return 'unknown';
+        const match = entries[0].match(/^    gitlab: *\{ *flow: *(l1|l2|l3) *(?:,|\})/m);
+        return match ? match[1] : 'unknown';
+      }
       const indexPath = first && (first.index || (first.root && path.join(first.root, 'index.md')));
       if (indexPath && fs.existsSync(indexPath)) {
         const text = fs.readFileSync(indexPath, 'utf8');

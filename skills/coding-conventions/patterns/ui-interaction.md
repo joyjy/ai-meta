@@ -151,6 +151,11 @@ Polling 还应避免制造新的感知问题：内容未变化时不重渲染；
 - 对两个不同 entity 并发操作，验证一个实体的 pending 不会阻塞无关实体更新。
 - 在 pending、failed 和 undoable 状态下检查键盘焦点、移动视口和组件卸载，验证没有焦点丢失、悬空 timer 或重复 listener。
 
+## 表单页共享骨架与样式单位约束
+
+- 同类多步骤表单页（如登录、验证码、绑定/重置等）共享的容器、标题、字段区、占位与底部操作区骨架样式应收敛为公共布局组件或共享样式，不在多个页面目录各自复制 `.container/.content/.spacer/.bottom/.field/.title` 等同构规则（参考样本：`idp-auth-ui` `src/pages/app/` 下 `login/*`、`livis/*` 8 个表单页）。
+- 新增或改造弹窗、加载态、提示与表单样式时禁止新增遗留硬编码 `vw` 尺寸，统一使用项目响应式 token / 单位体系；存量 `vw`（如 `FeatureModal`、`Loading`、`Modal`、`dialog.scss`、`toast.scss`）随改动逐步清退，并在前端 lint/Semgrep 规则启用后纳入阻断。
+
 ## Relationships
 
 - [Pattern label](./label.md)

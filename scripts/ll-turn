@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Compile one generic multi-turn LL state transition and print the next hot block."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Compile one generic multi-turn LL state transition and print the next hot block."""
 
 import argparse
 import json
@@ -103,7 +112,7 @@ def append_event(ledger: Path, event: dict[str, Any]) -> None:
         event_path = Path(handle.name)
     try:
         result = subprocess.run(
-            [str(LEDGER), "append", str(ledger), "--event-file", str(event_path)],
+            [sys.executable, str(LEDGER), "append", str(ledger), "--event-file", str(event_path)],
             check=False,
             capture_output=True,
             text=True,

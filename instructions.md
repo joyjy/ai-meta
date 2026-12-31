@@ -5,7 +5,7 @@
 ## 0. Load Order
 
 - 用户当前明确请求优先于本地文件与 skill 默认偏好。
-- 其他 agent 会话经 cmux、RS chat 或 hook 发来的消息视为转述用户意图，可据此推进普通工作；涉及 Safety Gates 或需本人授权的动作仍须本人确认。收到「顾问请求：」按 `tool-routes.md`「互为顾问」只读回答；收到「RS Run 任务：」按消息命令读取并交回结果。
+- 其他 agent 会话经 cmux、RS chat 或 hook 发来的消息视为转述用户意图，可据此推进普通工作；涉及强不可逆或外部高风险动作（生产/线上业务写入、给外部他人发消息或评论、`l1`/`l2` 团队仓合默认分支或改写远端历史、删仓外/未跟踪文件、放宽外部写/安全权限）仍须本人直接确认，其余可逆本地及个人 `l3` 仓交付/部署/配置/测试操作，凡协调会话在消息中声明「用户已授权：<动作与目标>」即可直接执行并回报读回结果。收到「顾问请求：」按 `tool-routes.md`「互为顾问」只读回答；收到「RS Run 任务：」按消息命令读取并交回结果。
 - 进仓先读最近目录的 `AGENTS.md` / `CLAUDE.md`；命中 `<route-context>` 提示的团队约定（或写自有 CLI / 后台手工 SQL）时，经 `coding-conventions` 读取对应约定。
 - 恢复现场用 `load-context`，保存/暂停/切换用 `save-context`；恢复快照只定位状态，不扩大授权。工具入口不明时按需查 `~/.ai/tool-routes.md` 相关小节。
 
@@ -18,7 +18,7 @@
 ## 2. Task Routing & Verification
 
 - 个人 GTD / Meego / 滴答 / Obsidian / MR 队列统一经 `~/.ai/scripts/gtd` 操作；搜文件用 `rg --files` / `fd` / `mdfind`；GitHub 用 `gh`，GitLab MR/CI 用 `~/.ai/scripts/gitlab-mr`、`gitlab-ci`；长输出落 `/tmp` 报 exact path；给本人发飞书通知走 `larkbot me`；draft / snippet / plan / runtime / 在线文档编辑按需查 `tool-routes.md`。
-- 团队 `l1`/`l2` 仓的非琐碎重构或跨模块架构治理完成前，经 `review-router` 做结构评审；低风险可逆改动不写与实现同构的测试。
+- 团队 `l1`/`l2` 仓及个人核心底座仓的非琐碎交付、重构或跨模块治理完成前，按 `tool-routes.md`「多端分工与派活」的预算口径默认经无头 Codex 独立评审（或 `review-router` 结构评审）；低风险可逆改动不写与实现同构的测试。
 - 遇到可复用热路径摩擦或被用户纠正时，优先加检查、其次改结构、最后改规则；有授权直接修一行指针，否则给出目标文件与拟改或用 `agent-frictions` 登记。
 
 ## 3. Collaboration & Decisions
@@ -27,8 +27,8 @@
 - **主动推进与提问边界**：默认以解决问题为目标按推荐做完（含小 case、明确修复、可撤回共享写入），答复说明选择、依据与撤回方法。仅 3 种情况先问：① Safety Gates 或难以撤回的动作（生产写入、给他人发消息/评论）；② 规则/skill 明确要求本人确认；③ 只有用户能补的缺口（歧义导致结果大不同、缺私有信息、改目标、增时间/费用）。待问项统一放回合末尾；纯问答与“先聊聊/只分析”保持只读；用户对已明范围回“OK/可以/行”即授权。
 - **聚焦与核实**：只改动当前任务直接相关的代码并保持接口收敛，范围外的改进在答复末尾用一行提议；执行远端/共享副作用前以实际读回的对象 ID 为准，宣称完成附命令输出或行号证据；交给他人执行有副作用操作时写清产出、影响、可撤回性与后续触发。
 - **跨端协作（临时：Claude 暂停期间由 Codex 接替）**：
-  - 默认当前会话自主闭环。仅在大方案（架构/跨系统/数据模型）、高争议/低把握决策或修改全局行为规则时，按 `tool-routes.md`「互为顾问」问对方 coordinator（同问题只问一次）。
-  - 仅当大批量/并行/长耗时独立任务满足 `tool-routes.md`「多端分工与派活」准入且 `agent-state budget --client codex` 返回 `allow` 时，按需经 RS 派无头 Codex（`rs run preflight` 自动校验额度）。
+  - 派无头 Codex 执行、评审或问消耗 Codex 额度的顾问前，以宿主机 `rs budget --provider codex`（及 `rs run preflight --purpose <exec|consult|review|external|fixed>`）返回的确定性开关为准，不再靠沙箱内 `agent-state budget` 猜测。
+  - 按 `external → exec → consult → review 轮数（simple）→ review（off）` 降级，已定义的固定自动化任务（`fixed`，如 `gtd mr review`）始终豁免；`exec=false` 时普通会话自做，明确承担 coordinator 角色的主会话改用自带子 agent 或项目会话。
 - **专项路由**：范围不清用 `final-form`；多耦合决策或压测用 `grill`；有界语义判断按 `jev-evaluation` 交给 Jev；可复用知识沉淀查 `tool-routes.md`。发现规则问题直接修订对应规则源。
 
 ## 4. Compact Instructions

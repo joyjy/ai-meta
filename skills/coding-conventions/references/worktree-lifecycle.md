@@ -20,4 +20,5 @@
   - `keep`：保留，并在登记中写明 `wt-sweep` 给出的原因。
   - `prunable`：目录已不存在，直接执行 `wt-sweep remove` 清除记录。
 - 删除只移除 worktree 及其中的未跟踪 / 忽略文件，不删除本地或远端分支。删除后同步移除登记。
+- `wt-sweep remove` 成功删除工作树或清除失效记录后，会从 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）移除该路径仅含 `trust_level = "trusted"` 的记录。预览不写配置。清理配置失败时输出警告，已完成的 Git 操作仍然生效。
 - `wt-sweep` 拒绝 `/`、home 及其上级作为扫描根。删除前逐个核对目标都在 worktree 内，有一个不在就整个 worktree 不删。

@@ -10,11 +10,15 @@ Read when reviewing architecture docs, ADRs, or durable docs after implementatio
 
 ## Plan Closeout
 
-A project `docs/plan/` holds unfinished plans only. Before deleting an implemented, superseded, or stale plan, verify:
+A project `docs/plan/` holds unfinished execution/dispatch plans (plus optional long-horizon `future-*.md` / `docs/plan/future/` notes, which are excluded from closeout backlog). Before removing an implemented, superseded, or stale plan, verify:
 
 - Current architecture facts moved into repo durable docs, and those docs stand alone as the current target state.
 - Long-lived decisions that pass ADR admission moved into ADRs; execution steps, temporary investigation, and historical commentary did not move into durable docs.
 - Unimplemented ideas moved to backlog or context, or the user dropped them.
 - The plan holds no unique fact needed for review or future maintenance.
 
-Then list the exact plan paths and delete only after confirmation. A partially implemented plan stays until its unimplemented part has a home or is dropped.
+Once verified during an authorized implementation, `engineering-exit`, or `doc-arch-review` closeout:
+
+- **Git-tracked plans** in the repo: remove directly via `git rm` as part of the change (recoverable from Git history); do not stall closeout waiting for a second confirmation.
+- **Untracked plans** (or files outside Git): list exact paths and delete only after explicit confirmation.
+- **Partially implemented plans**: keep until the unimplemented part has a home or is dropped.

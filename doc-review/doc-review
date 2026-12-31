@@ -1,0 +1,306 @@
+#!/usr/bin/env node
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { buildInjectBlock, loadAnnotatorScript, processHtmlFile } from "./lib/inject.mjs";
+import { encodePathForUrl } from "./lib/render.mjs";
+import { createReviewServer } from "./lib/server.mjs";
+import {
+  clearNotes,
+  formatDirMarkdown,
+  formatSingleFileMarkdown,
+  gcNotes,
+  getDirNotes,
+  getFileNotes,
+  normalizeDocPath,
+  resolveStoreFile,
+} from "./lib/store.mjs";
+
+const DEFAULT_HOST = "127.0.0.1";
+const DEFAULT_PORT = Number(process.env.DOC_REVIEW_PORT || 8788);
+const SELF_PATH = fileURLToPath(import.meta.url);
+
+function printHelp() {
+  console.log(`doc-review - Local zero-intrusion document & directory review annotator
+
+Usage:
+  doc-review [open] <file|dir> [--port 8788] [--no-open]
+  doc-review share <file|dir> [--port 8789] [--ttl 120] [--token <token>]
+  doc-review serve [--port 8788]
+  doc-review stop [--port 8788]
+  doc-review notes <file|dir> [--json]
+  doc-review clear <file|dir>
+  doc-review gc [--days 14] [--missing-only]
+  doc-review inject [--remove|--check] <file.html...>
+`);
+}
+
+function getFlagValue(args, flag, fallback) {
+  const idx = args.indexOf(flag);
+  if (idx === -1 || idx + 1 >= args.length) return fallback;
+  return args[idx + 1];
+}
+
+function stripFlags(args, valueFlags = []) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (valueFlags.includes(a)) {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("--")) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+async function isServerHealthy(port) {
+  try {
+    const res = await fetch(`http://${DEFAULT_HOST}:${port}/health`, { signal: AbortSignal.timeout(800) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureServer(port, storeFile) {
+  if (await isServerHealthy(port)) return;
+  const child = spawn(process.execPath, [SELF_PATH, "serve", "--port", String(port)], {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, DOC_REVIEW_STORE: storeFile },
+  });
+  child.unref();
+
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    if (await isServerHealthy(port)) return;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`doc-review server failed to start on ${DEFAULT_HOST}:${port}`);
+}
+
+function openBrowser(url) {
+  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const openerArgs = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  const child = spawn(opener, openerArgs, { detached: true, stdio: "ignore" });
+  child.unref();
+}
+
+async function cmdOpen(args) {
+  const port = Number(getFlagValue(args, "--port", DEFAULT_PORT));
+  const noOpen = args.includes("--no-open");
+  const storeFile = resolveStoreFile(getFlagValue(args, "--store", ""));
+  const positional = stripFlags(args, ["--port", "--store"]);
+  const target = positional[0];
+  if (!target) {
+    printHelp();
+    return 1;
+  }
+  const abs = normalizeDocPath(target);
+  if (!fs.existsSync(abs)) {
+    console.error(`error: path not found: ${abs}`);
+    return 1;
+  }
+  const isDir = fs.statSync(abs).isDirectory();
+  await ensureServer(port, storeFile);
+  const url = isDir
+    ? `http://${DEFAULT_HOST}:${port}/tree/${encodePathForUrl(abs)}`
+    : `http://${DEFAULT_HOST}:${port}/doc/${encodePathForUrl(abs)}`;
+  console.log(url);
+  if (!noOpen) openBrowser(url);
+  return 0;
+}
+
+async function cmdServe(args) {
+  const port = Number(getFlagValue(args, "--port", DEFAULT_PORT));
+  const storeFile = resolveStoreFile(getFlagValue(args, "--store", ""));
+  const server = createReviewServer({ host: DEFAULT_HOST, port, storeFile });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, DEFAULT_HOST, resolve);
+  });
+  console.log(`doc-review listening on http://${DEFAULT_HOST}:${port} (store: ${storeFile})`);
+  return new Promise(() => {});
+}
+
+async function cmdStop(args) {
+  const port = Number(getFlagValue(args, "--port", DEFAULT_PORT));
+  if (!(await isServerHealthy(port))) {
+    console.log(`not running on ${DEFAULT_HOST}:${port}`);
+    return 0;
+  }
+  await fetch(`http://${DEFAULT_HOST}:${port}/api/shutdown`, { method: "POST" });
+  console.log(`stopped doc-review on ${DEFAULT_HOST}:${port}`);
+  return 0;
+}
+
+function cmdNotes(args) {
+  const asJson = args.includes("--json");
+  const storeFile = resolveStoreFile(getFlagValue(args, "--store", ""));
+  const positional = stripFlags(args, ["--store"]);
+  const target = positional[0];
+  if (!target) {
+    console.error("usage: doc-review notes <file|dir> [--json]");
+    return 1;
+  }
+  const abs = normalizeDocPath(target);
+  const isDir = fs.existsSync(abs) && fs.statSync(abs).isDirectory();
+  if (isDir) {
+    const entries = getDirNotes(abs, storeFile);
+    if (asJson) {
+      console.log(JSON.stringify({ root: abs, entries }, null, 2));
+    } else {
+      process.stdout.write(formatDirMarkdown(abs, entries));
+    }
+    return 0;
+  }
+  const notes = getFileNotes(abs, storeFile);
+  if (asJson) {
+    console.log(JSON.stringify({ path: abs, notes }, null, 2));
+  } else {
+    process.stdout.write(formatSingleFileMarkdown(abs, notes));
+  }
+  return 0;
+}
+
+function cmdClear(args) {
+  const storeFile = resolveStoreFile(getFlagValue(args, "--store", ""));
+  const positional = stripFlags(args, ["--store"]);
+  const target = positional[0];
+  if (!target) {
+    console.error("usage: doc-review clear <file|dir>");
+    return 1;
+  }
+  const abs = normalizeDocPath(target);
+  const res = clearNotes(abs, storeFile);
+  console.log(`cleared: ${res.removedFiles} file(s), ${res.removedNotes} note(s)`);
+  return 0;
+}
+
+function cmdGc(args) {
+  const ttlDays = Number(getFlagValue(args, "--days", 14));
+  const missingOnly = args.includes("--missing-only");
+  const storeFile = resolveStoreFile(getFlagValue(args, "--store", ""));
+  const res = gcNotes({ ttlDays, missingOnly, storeFile });
+  console.log(`gc: removed ${res.removedFiles} file(s), ${res.removedNotes} note(s)`);
+  return 0;
+}
+
+function cmdInject(args) {
+  const remove = args.includes("--remove");
+  const check = args.includes("--check");
+  if (remove && check) {
+    console.error("error: --remove and --check are mutually exclusive");
+    return 1;
+  }
+  const files = stripFlags(args);
+  if (!files.length) {
+    console.error("usage: doc-review inject [--remove|--check] <file.html...>");
+    return 1;
+  }
+  const mode = remove ? "remove" : check ? "check" : "inject";
+  const block = mode === "inject" ? buildInjectBlock(loadAnnotatorScript()) : "";
+  let rc = 0;
+  for (const f of files) {
+    const r = processHtmlFile(f, mode, block);
+    if (r.code === 1) console.error(r.message);
+    else console.log(r.message);
+    if (r.code !== 0) rc = r.code;
+  }
+  return rc;
+}
+
+function detectLanIp() {
+  const nets = os.networkInterfaces();
+  const preferred = ["en0", "en1", "eth0", "wlan0"];
+  for (const name of preferred) {
+    for (const addr of nets[name] || []) {
+      if (addr.family === "IPv4" && !addr.internal) return addr.address;
+    }
+  }
+  for (const list of Object.values(nets)) {
+    for (const addr of list || []) {
+      if (addr.family === "IPv4" && !addr.internal) return addr.address;
+    }
+  }
+  return DEFAULT_HOST;
+}
+
+async function cmdShare(args) {
+  const port = Number(getFlagValue(args, "--port", 8789));
+  const ttlMinutes = Number(getFlagValue(args, "--ttl", 120));
+  const customToken = String(getFlagValue(args, "--token", "")).trim();
+  const storeFile = resolveStoreFile(getFlagValue(args, "--store", ""));
+  const positional = stripFlags(args, ["--port", "--ttl", "--token", "--store"]);
+  const target = positional[0];
+  if (!target) {
+    console.error("usage: doc-review share <file|dir> [--port 8789] [--ttl 120] [--token <token>]");
+    return 1;
+  }
+  const abs = normalizeDocPath(target);
+  if (!fs.existsSync(abs)) {
+    console.error(`error: path not found: ${abs}`);
+    return 1;
+  }
+  if (customToken && !/^[A-Za-z0-9_-]{8,128}$/.test(customToken)) {
+    console.error("error: --token must be 8-128 URL-safe characters ([A-Za-z0-9_-])");
+    return 1;
+  }
+  const token = customToken || crypto.randomBytes(18).toString("base64url");
+  const expiresAt = ttlMinutes > 0 ? Date.now() + ttlMinutes * 60 * 1000 : 0;
+  const ip = detectLanIp();
+  const url = `http://${ip}:${port}/s/${token}`;
+  const server = createReviewServer({
+    host: "0.0.0.0",
+    port,
+    storeFile,
+    share: { target: abs, token, expiresAt, publicUrl: url },
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "0.0.0.0", resolve);
+  });
+  console.log(`分享链接: ${url}`);
+  console.log(`分享范围: ${abs}（严格隔离，其他路径拒绝访问）`);
+  if (expiresAt) {
+    console.log(`到期时间: ${new Date(expiresAt).toLocaleString()}（${ttlMinutes} 分钟后自动关闭）`);
+  }
+  console.log(`读取汇总: doc-review notes "${abs}"`);
+  console.log(`按 Ctrl+C 立即停止分享`);
+  process.on("SIGINT", () => {
+    server.close(() => process.exit(0));
+  });
+  return new Promise(() => {});
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
+    printHelp();
+    return 0;
+  }
+  if (cmd === "open") return cmdOpen(argv.slice(1));
+  if (cmd === "share") return cmdShare(argv.slice(1));
+  if (cmd === "serve") return cmdServe(argv.slice(1));
+  if (cmd === "stop") return cmdStop(argv.slice(1));
+  if (cmd === "notes") return cmdNotes(argv.slice(1));
+  if (cmd === "clear") return cmdClear(argv.slice(1));
+  if (cmd === "gc") return cmdGc(argv.slice(1));
+  if (cmd === "inject") return cmdInject(argv.slice(1));
+  return cmdOpen(argv);
+}
+
+main()
+  .then((code) => {
+    if (typeof code === "number") process.exit(code);
+  })
+  .catch((err) => {
+    console.error(`error: ${err?.message || err}`);
+    process.exit(1);
+  });

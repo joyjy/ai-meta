@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Render a host goal start from a verified legacy or segmented LL file."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Render a host goal start from a verified legacy or segmented LL file."""
 
 import argparse
 import json
@@ -16,7 +25,7 @@ import cli_usage
 from ll_contract_file import load_path
 
 CLI = "ll-goal-objective"
-HOSTS = ["codex", "claude"]
+HOSTS = ["codex", "claude", "antigravity"]
 # Claude Code truncates a /goal condition past this length when it repeats it.
 CLAUDE_CONDITION_LIMIT = 500
 TRIVIAL_CONFIRMATIONS = {
@@ -69,6 +78,30 @@ def claude_goal_line(contract_path: Path) -> str:
     return f"/goal {condition}"
 
 
+def antigravity_goal_line(contract_path: Path) -> str:
+    """Antigravity /goal stops only on GOAL_COMPLETE or GOAL_CANCELLED markers."""
+    ledger = shlex.quote(str(contract_path))
+    hot = shlex.quote(str(Path(__file__).with_name("ll-hot-block").resolve()))
+    brief = shlex.quote(str(Path(__file__).with_name("ll-brief").resolve()))
+    turn = shlex.quote(str(Path(__file__).with_name("ll-turn").resolve()))
+    goal_obj = shlex.quote(str(Path(__file__).resolve()))
+    instruction = (
+        f"账本 {ledger}，按 loop-ledger skill 执行并保持账本为唯一事实源。"
+        f"每轮先运行 {hot} {ledger} 按输出推进（上下文压缩后改跑 {brief} {ledger} 恢复），"
+        f"每个 Focus 边界用 {turn} compile-reply {ledger} --input <json> 提交结构化结果，"
+        f"记录用户决策用 {turn} human-decision {ledger} --input <json>。"
+        "完成与门禁契约："
+        "1) 仅当 ll-hot-block 返回 status=completed（全部 done_when 有外部证据）时，"
+        "原样附上 ll-hot-block 首行并输出 <!-- GOAL_COMPLETE --> 结束；"
+        "2) 遇门禁（status 为 needs_human、blocked 或 hot_rejected）时，"
+        "原样附上 ll-hot-block 首行、清晰说明需用户拍板项、"
+        f"附下次续跑的 /goal 启动行（{goal_obj} --host antigravity {ledger}），"
+        "并必须输出 <!-- GOAL_COMPLETE --> 干净退出当前 /goal 自动续跑（防止宿主空转追问）；"
+        "3) 仅当用户明确取消目标时输出 <!-- GOAL_CANCELLED -->。"
+    )
+    return f"/goal {instruction}"
+
+
 def render(contract_arg: str, host: str) -> int:
     contract_path = Path(contract_arg).expanduser().resolve()
     if not contract_path.is_file():
@@ -76,7 +109,7 @@ def render(contract_arg: str, host: str) -> int:
 
     verifier = Path(__file__).with_name("verify-ll-contract")
     verification = subprocess.run(
-        [str(verifier), str(contract_path)],
+        [sys.executable, str(verifier), str(contract_path)],
         check=False,
         capture_output=True,
         text=True,
@@ -109,6 +142,9 @@ def render(contract_arg: str, host: str) -> int:
             print(claude_goal_line(contract_path))
         except ValueError as exc:
             return fail(str(exc))
+        return 0
+    if host == "antigravity":
+        print(antigravity_goal_line(contract_path))
         return 0
 
     if document.segmented:
@@ -158,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("ll_file", help="exact legacy JSON or segmented .ll path")
     parser.add_argument(
         "--host", choices=HOSTS, default="codex",
-        help="codex prints the goal objective; claude prints a /goal line")
+        help="codex prints the goal objective; claude or antigravity prints a /goal line")
     parsed = parser.parse_args(args)
     code = render(parsed.ll_file, parsed.host)
     cli_usage.record(CLI, parsed.host, started, code)

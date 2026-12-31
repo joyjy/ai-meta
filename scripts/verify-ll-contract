@@ -1,7 +1,16 @@
-#!/usr/bin/env python3
-"""Validate legacy JSON or single-file segmented LL contracts."""
+#!/bin/sh
+""":"
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$py" ]; then
+    exec "$py" "$0" "$@"
+  fi
+done
+exec python3 "$0" "$@"
+":"""
 
 from __future__ import annotations
+
+__doc__ = """Validate legacy JSON or single-file segmented LL contracts."""
 
 import argparse
 import sys

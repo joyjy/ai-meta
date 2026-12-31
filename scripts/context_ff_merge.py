@@ -20,6 +20,8 @@ import cli_usage  # noqa: E402
 CLI = "context-ff-merge"
 COMMANDS = ["merge", "clear-completed", "usage"]
 CONTEXT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+FENCE_OPEN_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$")
+FENCE_CLOSE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})[ \t]*$")
 ALLOWED_CONTEXT_KEYS = {
     "schema", "project", "goal", "mainline", "workstreams", "updated"
 }
@@ -291,6 +293,82 @@ def route_index(data: dict[str, Any]) -> str:
             f"workstreams={len(workstreams)}({', '.join(states)})")
 
 
+def iter_markdown_lines(text: str):
+    """Yield (line_index, line_with_ending, in_fence) honoring indented and nested fences."""
+    fence_char = ""
+    fence_len = 0
+    fence_indent = 0
+    for index, line in enumerate(text.splitlines(keepends=True)):
+        raw = line.rstrip("\r\n")
+        if fence_char:
+            close_match = FENCE_CLOSE_RE.match(raw)
+            if close_match:
+                close_indent = len(close_match.group(1).expandtabs(4))
+                close_run = close_match.group(2)
+                if (close_run[0] == fence_char
+                        and len(close_run) >= fence_len
+                        and close_indent <= fence_indent + 3):
+                    yield index, line, True
+                    fence_char = ""
+                    fence_len = 0
+                    fence_indent = 0
+                    continue
+            yield index, line, True
+            continue
+
+        open_match = FENCE_OPEN_RE.match(raw)
+        if open_match:
+            indent_str, open_run, info = open_match.groups()
+            if not (open_run[0] == "`" and "`" in info):
+                fence_char = open_run[0]
+                fence_len = len(open_run)
+                fence_indent = len(indent_str.expandtabs(4))
+                yield index, line, True
+                continue
+        yield index, line, False
+
+
+def _leading_columns(raw: str) -> int:
+    leading = raw[:len(raw) - len(raw.lstrip(" \t"))]
+    return len(leading.expandtabs(4))
+
+
+def collapse_blank_lines(text: str) -> str:
+    """Collapse runs of >=3 consecutive blank lines outside fenced/indented blocks."""
+    if not text:
+        return text
+    result: list[str] = []
+    blank_run: list[str] = []
+    prev_indented = False
+
+    def flush_blanks(*, preserve: bool = False) -> None:
+        if not blank_run:
+            return
+        if preserve or len(blank_run) < 3:
+            result.extend(blank_run)
+        else:
+            newline = "\r\n" if blank_run[0].endswith("\r\n") else "\n"
+            result.append(newline)
+        blank_run.clear()
+
+    for _, line, in_fence in iter_markdown_lines(text):
+        if in_fence:
+            flush_blanks()
+            prev_indented = False
+            result.append(line)
+            continue
+        if not line.strip():
+            blank_run.append(line)
+            continue
+        curr_indented = _leading_columns(line.rstrip("\r\n")) >= 4
+        flush_blanks(preserve=prev_indented and curr_indented)
+        prev_indented = curr_indented
+        result.append(line)
+
+    flush_blanks()
+    return "".join(result)
+
+
 def render_context(data: dict[str, Any], body: str) -> str:
     yaml = load_yaml_module()
 
@@ -306,7 +384,10 @@ def render_context(data: dict[str, Any], body: str) -> str:
                             sort_keys=False,
                             default_flow_style=False,
                             width=10**9)
-    return f"---\n{route_index(data)}\n{frontmatter}---\n\n{body}"
+    normalized_body = collapse_blank_lines(body.lstrip("\r\n"))
+    if normalized_body:
+        return f"---\n{route_index(data)}\n{frontmatter}---\n\n{normalized_body}"
+    return f"---\n{route_index(data)}\n{frontmatter}---\n"
 
 
 def atomic_write_text(path: Path, text: str) -> None:

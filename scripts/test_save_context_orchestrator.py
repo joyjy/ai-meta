@@ -16,9 +16,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from save_context_orchestrator import (  # noqa: E402
     Commands,
+    SESSION_ENV_VARS,
+    SESSION_RETIRE_TIMEOUT_SECONDS,
     orchestrate,
     parse_admission,
 )
+
+
+class RecordingRetireRunner:
+    def __init__(self, results: list[subprocess.CompletedProcess[str]]) -> None:
+        self.results = results
+        self.calls: list[tuple[list[str], float]] = []
+
+    def __call__(
+        self, command: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append((command, timeout))
+        return self.results.pop(0)
+
+
+def isolated_env(home: str | Path, **extra: str) -> dict[str, str]:
+    env = os.environ.copy()
+    for name in (*SESSION_ENV_VARS, "SAVE_CONTEXT_RS_BIN", "RS_BIN"):
+        env.pop(name, None)
+    env["HOME"] = str(home)
+    env["AI_META_USAGE_DIR"] = str(home)
+    env.update(extra)
+    return env
+
+
+def write_fake_rs(directory: Path, log_path: Path, exit_code: int = 0, stderr: str = "") -> Path:
+    script = directory / "fake-rs"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"with open({str(log_path)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"if {stderr!r}:\n"
+        f"    sys.stderr.write({stderr!r})\n"
+        f"raise SystemExit({exit_code})\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
 
 
 class RecordingRunner:
@@ -105,6 +145,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
             READY_ADMISSION,
             COMMANDS,
             runner,
+            env={},
         )
 
         self.assertEqual(0, code)
@@ -129,6 +170,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
             READY_ADMISSION,
             COMMANDS,
             runner,
+            env={},
         )
 
         self.assertEqual(0, code)
@@ -197,6 +239,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
             CONTINUE_ADMISSION,
             COMMANDS,
             runner,
+            env={},
         )
 
         self.assertEqual(0, code)
@@ -213,8 +256,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
 
     def test_real_entry_keeps_repeated_timeline_checkpoint_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = os.environ.copy()
-            env["HOME"] = tmp
+            env = isolated_env(tmp)
             admission_path = Path(tmp) / "admission.json"
             admission_path.write_text(
                 json.dumps(READY_ADMISSION), encoding="utf-8"
@@ -266,8 +308,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
 
     def test_real_entry_accepts_mainline_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = os.environ.copy()
-            env["HOME"] = tmp
+            env = isolated_env(tmp)
             admission_path = Path(tmp) / "admission.json"
             context_path = Path(tmp) / "context.md"
             admission_path.write_text(
@@ -293,8 +334,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
 
     def test_real_entry_rejects_invalid_context_before_audit_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = os.environ.copy()
-            env["HOME"] = tmp
+            env = isolated_env(tmp)
             admission_path = Path(tmp) / "admission.json"
             context_path = Path(tmp) / "context.md"
             admission_path.write_text(
@@ -330,9 +370,7 @@ class OrchestratorWorkflowTest(unittest.TestCase):
 
     def test_real_entry_help_exits_before_any_stage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = os.environ.copy()
-            env["HOME"] = tmp
-            env["AI_META_USAGE_DIR"] = tmp
+            env = isolated_env(tmp)
             admission_path = Path(tmp) / "admission.json"
             admission_path.write_text(
                 json.dumps(READY_ADMISSION), encoding="utf-8"
@@ -359,6 +397,232 @@ class OrchestratorWorkflowTest(unittest.TestCase):
             self.assertIn("save-context --orchestrate <abbr>", result.stdout)
             self.assertNotIn("save-context.checkpoint.v1", result.stdout)
             self.assertFalse((Path(tmp) / ".ai" / "audits").exists())
+
+    def test_session_retire_reports_ended_after_successful_write(self) -> None:
+        for env_name in SESSION_ENV_VARS:
+            with self.subTest(env_name=env_name):
+                runner = RecordingRunner([
+                    completed(stdout="validation succeeded\n"),
+                    completed(stdout="wrote /context\ntimeline skipped\n"),
+                ])
+                retire_runner = RecordingRetireRunner([completed()])
+                code, receipt = orchestrate(
+                    arguments(audit_thread_id=None, audit_cwd=None),
+                    ["amt", "--context-file", "/tmp/context", "--skip-timeline"],
+                    None,
+                    READY_ADMISSION,
+                    COMMANDS,
+                    runner,
+                    retire_runner=retire_runner,
+                    env={env_name: "sess-123"},
+                    rs_bin="/fake/rs",
+                )
+
+                self.assertEqual(0, code)
+                self.assertEqual("succeeded", receipt["status"])
+                self.assertEqual("ended", receipt["session_retire"])
+                self.assertEqual(
+                    [(
+                        ["/fake/rs", "session", "report", "--state", "ended", "--event", "save-context"],
+                        SESSION_RETIRE_TIMEOUT_SECONDS,
+                    )],
+                    retire_runner.calls,
+                )
+                self.assertLessEqual(retire_runner.calls[0][1], 5.0)
+
+    def test_session_retire_edge_cases_never_fail_save_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            admission_path = root / "admission.json"
+            context_path = root / "context.md"
+            admission_path.write_text(json.dumps(READY_ADMISSION), encoding="utf-8")
+            context_path.write_text(MAINLINE_CONTEXT, encoding="utf-8")
+
+            # 1. Default real CLI write triggers rs session report --state ended --event save-context.
+            log_default = root / "rs-default.log"
+            rs_ok = write_fake_rs(root, log_default, exit_code=0)
+            res = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT), "--orchestrate",
+                    "--admission-file", str(admission_path),
+                    "amt", "--context-file", str(context_path), "--skip-timeline",
+                ],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(
+                    root / "home-default",
+                    ANTIGRAVITY_CONVERSATION_ID="conv-1",
+                    SAVE_CONTEXT_RS_BIN=str(rs_ok),
+                ),
+            )
+            self.assertEqual(0, res.returncode, res.stderr)
+            receipt = json.loads(res.stdout)
+            self.assertEqual("ended", receipt["session_retire"])
+            self.assertEqual(
+                [["session", "report", "--state", "ended", "--event", "save-context"]],
+                [json.loads(line) for line in log_default.read_text(encoding="utf-8").splitlines()],
+            )
+
+            # 2. --keep-live does not report ended and ignores failing session status --clear.
+            log_keep = root / "rs-keep.log"
+            rs_keep = write_fake_rs(
+                root, log_keep, exit_code=1, stderr="Unknown session subcommand: status\n"
+            )
+            res_keep = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT), "--orchestrate", "--keep-live",
+                    "--admission-file", str(admission_path),
+                    "amt", "--context-file", str(context_path), "--skip-timeline",
+                ],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(
+                    root / "home-keep",
+                    CODEX_THREAD_ID="thread-1",
+                    SAVE_CONTEXT_RS_BIN=str(rs_keep),
+                ),
+            )
+            self.assertEqual(0, res_keep.returncode, res_keep.stderr)
+            self.assertEqual("kept_live", json.loads(res_keep.stdout)["session_retire"])
+            keep_calls = [json.loads(line) for line in log_keep.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([["session", "status", "--clear"]], keep_calls)
+
+            # 3. --dry-run skips write and skips rs completely.
+            log_dry = root / "rs-dry.log"
+            rs_dry = write_fake_rs(root, log_dry, exit_code=0)
+            home_dry = root / "home-dry"
+            res_dry = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT), "--orchestrate", "--dry-run",
+                    "--admission-file", str(admission_path),
+                    "amt", "--context-file", str(context_path), "--skip-timeline",
+                ],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(
+                    home_dry,
+                    CLAUDE_CODE_SESSION_ID="claude-1",
+                    SAVE_CONTEXT_RS_BIN=str(rs_dry),
+                ),
+            )
+            self.assertEqual(0, res_dry.returncode, res_dry.stderr)
+            dry_receipt = json.loads(res_dry.stdout)
+            self.assertTrue(dry_receipt["dry_run"])
+            self.assertEqual("skipped_dry_run", dry_receipt["session_retire"])
+            self.assertFalse((home_dry / ".ai" / "contexts" / "amt.md").exists())
+            self.assertFalse(log_dry.exists())
+
+            # 4. No session env skips rs cleanly.
+            log_noenv = root / "rs-noenv.log"
+            rs_noenv = write_fake_rs(root, log_noenv, exit_code=0)
+            res_noenv = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT), "--orchestrate",
+                    "--admission-file", str(admission_path),
+                    "amt", "--context-file", str(context_path), "--skip-timeline",
+                ],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(
+                    root / "home-noenv",
+                    SAVE_CONTEXT_RS_BIN=str(rs_noenv),
+                ),
+            )
+            self.assertEqual(0, res_noenv.returncode, res_noenv.stderr)
+            self.assertEqual("skipped_no_session_env", json.loads(res_noenv.stdout)["session_retire"])
+            self.assertFalse(log_noenv.exists())
+
+            # 5. Multiple conflicting session envs skip rs cleanly.
+            log_multi = root / "rs-multi.log"
+            rs_multi = write_fake_rs(root, log_multi, exit_code=0)
+            res_multi = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT), "--orchestrate",
+                    "--admission-file", str(admission_path),
+                    "amt", "--context-file", str(context_path), "--skip-timeline",
+                ],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(
+                    root / "home-multi",
+                    ANTIGRAVITY_CONVERSATION_ID="conv-1",
+                    CODEX_THREAD_ID="thread-1",
+                    SAVE_CONTEXT_RS_BIN=str(rs_multi),
+                ),
+            )
+            self.assertEqual(0, res_multi.returncode, res_multi.stderr)
+            self.assertEqual(
+                "skipped_ambiguous_session_env",
+                json.loads(res_multi.stdout)["session_retire"],
+            )
+            self.assertFalse(log_multi.exists())
+
+            # 6. rs failure records warning without breaking save-context exit code.
+            log_fail = root / "rs-fail.log"
+            rs_fail = write_fake_rs(root, log_fail, exit_code=2, stderr="daemon unavailable\n")
+            res_fail = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT), "--orchestrate",
+                    "--admission-file", str(admission_path),
+                    "amt", "--context-file", str(context_path), "--skip-timeline",
+                ],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(
+                    root / "home-fail",
+                    ANTIGRAVITY_CONVERSATION_ID="conv-1",
+                    SAVE_CONTEXT_RS_BIN=str(rs_fail),
+                ),
+            )
+            self.assertEqual(0, res_fail.returncode)
+            fail_receipt = json.loads(res_fail.stdout)
+            self.assertEqual("succeeded", fail_receipt["status"])
+            self.assertEqual("failed", fail_receipt["session_retire"])
+            self.assertIn("daemon unavailable", fail_receipt["session_retire_warning"])
+            self.assertIn("warning: session_retire failed", res_fail.stderr)
+
+    def test_session_retire_skipped_on_write_failure_and_works_in_legacy_mode(self) -> None:
+        runner = RecordingRunner([
+            completed(stdout="validation succeeded\n"),
+            completed(1, stderr="disk full"),
+        ])
+        retire_runner = RecordingRetireRunner([])
+        code, receipt = orchestrate(
+            arguments(audit_thread_id=None, audit_cwd=None),
+            ["amt", "--context-file", "/tmp/context", "--skip-timeline"],
+            None,
+            READY_ADMISSION,
+            COMMANDS,
+            runner,
+            retire_runner=retire_runner,
+            env={"ANTIGRAVITY_CONVERSATION_ID": "conv-1"},
+            rs_bin="/fake/rs",
+        )
+        self.assertEqual(1, code)
+        self.assertEqual("skipped_not_written", receipt["session_retire"])
+        self.assertEqual([], retire_runner.calls)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            context_path = root / "context.md"
+            context_path.write_text(MAINLINE_CONTEXT, encoding="utf-8")
+            log_legacy = root / "rs-legacy.log"
+            rs_ok = write_fake_rs(root, log_legacy, exit_code=0)
+
+            res_dry = subprocess.run(
+                [sys.executable, str(SCRIPT), "amt", "--context-file", str(context_path), "--skip-timeline", "--dry-run"],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(root / "home-legacy", ANTIGRAVITY_CONVERSATION_ID="conv-1", SAVE_CONTEXT_RS_BIN=str(rs_ok)),
+            )
+            self.assertEqual(0, res_dry.returncode, res_dry.stderr)
+            self.assertIn("session_retire: skipped_dry_run", res_dry.stdout)
+            self.assertFalse(log_legacy.exists())
+
+            res_save = subprocess.run(
+                [sys.executable, str(SCRIPT), "amt", "--context-file", str(context_path), "--skip-timeline"],
+                text=True, capture_output=True, check=False,
+                env=isolated_env(root / "home-legacy", ANTIGRAVITY_CONVERSATION_ID="conv-1", SAVE_CONTEXT_RS_BIN=str(rs_ok)),
+            )
+            self.assertEqual(0, res_save.returncode, res_save.stderr)
+            self.assertIn("session_retire: ended", res_save.stdout)
+            self.assertEqual(
+                [["session", "report", "--state", "ended", "--event", "save-context"]],
+                [json.loads(line) for line in log_legacy.read_text(encoding="utf-8").splitlines()],
+            )
 
 
 if __name__ == "__main__":
